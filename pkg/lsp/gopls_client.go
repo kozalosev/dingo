@@ -133,7 +133,7 @@ func (c *GoplsClient) start() error {
 
 			// Log each diagnostic from gopls
 			for i, diag := range params.Diagnostics {
-				c.logger.Debugf("[gopls → dingo-lsp]   [%d] Severity=%d, Message=%q, Range=L%d:C%d-L%d:C%d",
+				c.logger.Debugf("[gopls → dingo-lsp]   [%d] Severity=%v, Message=%q, Range=L%d:C%d-L%d:C%d",
 					i, diag.Severity, diag.Message,
 					diag.Range.Start.Line, diag.Range.Start.Character,
 					diag.Range.End.Line, diag.Range.End.Character)

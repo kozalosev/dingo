@@ -733,7 +733,7 @@ func (s *Server) handlePublishDiagnostics(
 
 	// Log details of each diagnostic being published
 	for i, diag := range translatedDiagnostics {
-		s.config.Logger.Debugf("[Diagnostic Handler]   [%d] Severity=%d, Message=%q, Range=L%d:C%d-L%d:C%d",
+		s.config.Logger.Debugf("[Diagnostic Handler]   [%d] Severity=%v, Message=%q, Range=L%d:C%d-L%d:C%d",
 			i, diag.Severity, diag.Message,
 			diag.Range.Start.Line, diag.Range.Start.Character,
 			diag.Range.End.Line, diag.Range.End.Character)
