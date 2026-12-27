@@ -135,6 +135,37 @@ Examples:
 	return cmd
 }
 
+func goTestCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "test [flags] [packages] [-args test binary args]",
+		Short: "Run Dingo tests (like go test)",
+		Long: `Test transpiles .dingo files, including _test.dingo ones, to .go and invokes go test.
+
+All go test flags are supported and passed through directly. Profiles are written
+to the current directory. Tests run in the build directory, which has copies of
+the other files of the module, such as testdata.
+
+Dingo-specific flags:
+  --debug      Enable debug mode: emits //line directives and disables
+               optimizations. Useful for debugging with Delve.
+  --verbose    Print the go test command before execution
+
+Examples:
+  dingo test                              # Test the package in the current directory
+  dingo test ./...                        # Test all packages
+  dingo test -run TestParse -v ./parser   # Run selected tests
+  dingo test -coverprofile=c.out ./...    # Write a coverage profile`,
+		DisableFlagParsing: true, // Take raw args for go test passthrough
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if wantsHelp(args) {
+				return cmd.Help()
+			}
+			return runGoCommand(args, "test")
+		},
+	}
+	return cmd
+}
+
 // wantsHelp reports whether the first argument asks for help. Cobra doesn't handle
 // it for commands with DisableFlagParsing.
 func wantsHelp(args []string) bool {
@@ -144,19 +175,19 @@ func wantsHelp(args []string) bool {
 // runGoCommand orchestrates the full workflow for both build and run commands
 func runGoCommand(args []string, goCmd string) error {
 	// Parse arguments
-	opts, err := parseCompileArgs(args)
+	opts, err := parseGoArgs(args, goCmd)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		return errAlreadyPrinted
 	}
-	if goCmd != "run" && len(opts.ProgramArgs) > 0 {
+	if goCmd == "build" && len(opts.ProgramArgs) > 0 {
 		fmt.Fprintf(os.Stderr, "Error: arguments after -- are only supported by dingo run\n")
 		return errAlreadyPrinted
 	}
 
-	// For 'run' command, always disable mascot animation
+	// For 'run' and 'test' commands, always disable mascot animation
 	// The running program needs full access to stdin/stdout
-	if goCmd == "run" {
+	if goCmd != "build" {
 		opts.NoMascot = true
 	}
 
@@ -173,8 +204,8 @@ func runGoCommand(args []string, goCmd string) error {
 		cfg = config.DefaultConfig()
 	}
 
-	// Like go build, build the package in the current directory by default
-	if goCmd == "build" && len(opts.DingoFiles) == 0 && len(opts.GoFiles) == 0 && len(opts.PackagePaths) == 0 {
+	// Like go build and go test, use the package in the current directory by default
+	if goCmd != "run" && len(opts.DingoFiles) == 0 && len(opts.GoFiles) == 0 && len(opts.PackagePaths) == 0 {
 		opts.PackagePaths = []string{"."}
 		opts.GoArgs = append(opts.GoArgs, ".")
 	}
@@ -691,6 +722,14 @@ func invokeGoToolFromShadow(opts *CompileOptions, result *shadow.BuildResult, go
 		}
 	}
 
+	if goCmd == "test" {
+		testFlags, err := testOutputFlags(opts, goFlags)
+		if err != nil {
+			return err
+		}
+		args = append(args, testFlags...)
+	}
+
 	args = append(args, goFlags...)
 	args = append(args, targets...)
 	args = append(args, opts.ProgramArgs...)
@@ -707,6 +746,46 @@ func invokeGoToolFromShadow(opts *CompileOptions, result *shadow.BuildResult, go
 	cmd.Stdin = os.Stdin
 
 	return cmd.Run()
+}
+
+// testOutputFlags returns flags that make go test write its files to the current
+// directory of the user, as if it wasn't started in the shadow directory.
+func testOutputFlags(opts *CompileOptions, goFlags []string) ([]string, error) {
+	var flags []string
+	if opts.OutputPath != "" {
+		output, err := filepath.Abs(opts.OutputPath)
+		if err != nil {
+			return nil, err
+		}
+		if os.IsPathSeparator(opts.OutputPath[len(opts.OutputPath)-1]) {
+			output += string(filepath.Separator)
+		}
+		flags = append(flags, "-o", output)
+	}
+
+	profile := false
+	for i, flag := range goFlags {
+		name, value, _ := strings.Cut(strings.TrimPrefix(strings.TrimLeft(flag, "-"), "test."), "=")
+		switch name {
+		case "outputdir":
+			dir, err := filepath.Abs(value)
+			if err != nil {
+				return nil, err
+			}
+			goFlags[i] = "-outputdir=" + dir
+			return flags, nil
+		case "coverprofile", "cpuprofile", "memprofile", "blockprofile", "mutexprofile", "trace":
+			profile = true
+		}
+	}
+	if profile {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		flags = append(flags, "-outputdir="+cwd)
+	}
+	return flags, nil
 }
 
 // splitPackagePattern splits a trailing "/..." wildcard off a package path.
@@ -767,6 +846,16 @@ func buildsSingleBinary(shadowDir string, goFlags, targets []string) bool {
 	return strings.TrimSpace(string(out)) == "main"
 }
 
+// goTestValueFlags are go test flags whose value can be a separate argument.
+var goTestValueFlags = map[string]bool{
+	"bench": true, "benchtime": true, "blockprofile": true, "blockprofilerate": true,
+	"count": true, "coverprofile": true, "cpu": true, "cpuprofile": true, "fuzz": true,
+	"fuzzminimizetime": true, "fuzztime": true, "list": true, "memprofile": true,
+	"memprofilerate": true, "mutexprofile": true, "mutexprofilefraction": true,
+	"outputdir": true, "parallel": true, "run": true, "shuffle": true, "skip": true,
+	"timeout": true, "trace": true, "vet": true,
+}
+
 // goValueFlags are go build/run flags whose value can be a separate argument.
 var goValueFlags = map[string]bool{
 	"C": true, "asmflags": true, "buildmode": true, "compiler": true, "covermode": true,
@@ -777,6 +866,11 @@ var goValueFlags = map[string]bool{
 
 // parseCompileArgs separates dingo options from go build args
 func parseCompileArgs(args []string) (*CompileOptions, error) {
+	return parseGoArgs(args, "build")
+}
+
+// parseGoArgs separates dingo options from the args of a go command
+func parseGoArgs(args []string, goCmd string) (*CompileOptions, error) {
 	opts := &CompileOptions{}
 
 	// Check DINGO_DEBUG environment variable
@@ -789,6 +883,10 @@ func parseCompileArgs(args []string) (*CompileOptions, error) {
 
 		if arg == "--" {
 			opts.ProgramArgs = args[i+1:]
+			break
+		}
+		if goCmd == "test" && (arg == "-args" || arg == "--args") {
+			opts.ProgramArgs = args[i:]
 			break
 		}
 
@@ -828,7 +926,7 @@ func parseCompileArgs(args []string) (*CompileOptions, error) {
 		}
 
 		// Join "-tags foo" into "-tags=foo", so that the value isn't taken for a package
-		if name := strings.TrimLeft(arg, "-"); name != arg && goValueFlags[name] {
+		if name := strings.TrimLeft(arg, "-"); name != arg && (goValueFlags[name] || goCmd == "test" && goTestValueFlags[strings.TrimPrefix(name, "test.")]) {
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("%s flag requires an argument", arg)
 			}

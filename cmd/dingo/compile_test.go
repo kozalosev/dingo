@@ -116,3 +116,39 @@ func TestParseCompileArgs_ProgramArgs(t *testing.T) {
 		t.Errorf("program arguments were parsed as options: %+v", opts)
 	}
 }
+
+func TestParseGoArgs_Test(t *testing.T) {
+	opts, err := parseGoArgs([]string{"-run", "TestX", "-test.count", "1", "-v", "./a", "-args", "b", "-run"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"-run=TestX", "-test.count=1", "-v", "./a"}; !reflect.DeepEqual(opts.GoArgs, want) {
+		t.Errorf("GoArgs = %q, want %q", opts.GoArgs, want)
+	}
+	if want := []string{"-args", "b", "-run"}; !reflect.DeepEqual(opts.ProgramArgs, want) {
+		t.Errorf("ProgramArgs = %q, want %q", opts.ProgramArgs, want)
+	}
+	if want := []string{"./a"}; !reflect.DeepEqual(opts.PackagePaths, want) {
+		t.Errorf("PackagePaths = %q, want %q", opts.PackagePaths, want)
+	}
+}
+
+func TestTestOutputFlags(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ goFlags, want, goFlagsAfter []string }{
+		{[]string{"-v"}, nil, []string{"-v"}},
+		{[]string{"-coverprofile=c.out"}, []string{"-outputdir=" + cwd}, []string{"-coverprofile=c.out"}},
+		{[]string{"-trace=t", "-outputdir=x"}, nil, []string{"-trace=t", "-outputdir=" + filepath.Join(cwd, "x")}},
+	} {
+		got, err := testOutputFlags(&CompileOptions{}, tt.goFlags)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, tt.want) || !reflect.DeepEqual(tt.goFlags, tt.goFlagsAfter) {
+			t.Errorf("got %q and %q, want %q and %q", got, tt.goFlags, tt.want, tt.goFlagsAfter)
+		}
+	}
+}
