@@ -129,6 +129,11 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 		}
 	}
 
+	// The runtime must be in go.mod before types are loaded
+	if err := b.ensureRuntime(targetDingoFiles); err != nil {
+		return nil, err
+	}
+
 	// 4.5. Pre-load types for all files (performance optimization)
 	// Load types for ALL imports ONCE before transpilation.
 	// This is fast (~150ms total) and enables accurate cross-file type resolution.
@@ -140,8 +145,15 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 		startTime := time.Now()
 		allImports := b.collectAllImports(filesToTranspile)
 
+		// The shadow go.mod includes the dgo runtime, the workspace one may not.
+		// The vendor directory isn't linked into the shadow directory yet, though.
+		loadDir := b.ShadowDir
+		if b.hasVendor() {
+			loadDir = b.WorkspaceRoot
+		}
+
 		b.TypeCache = typeloader.NewBuildCache(typeloader.LoaderConfig{
-			WorkingDir: b.WorkspaceRoot,
+			WorkingDir: loadDir,
 			FailFast:   false, // Don't fail on first error - continue with partial type info
 		})
 
@@ -177,6 +189,11 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 		relPath, _ := filepath.Rel(b.WorkspaceRoot, dingoFile)
 		goRelPath := strings.TrimSuffix(relPath, ".dingo") + ".go"
 		b.generatedFiles[goRelPath] = true
+	}
+
+	// The transpiler can add the runtime import to files that didn't have it
+	if err := b.ensureRuntime(result.GeneratedFiles); err != nil {
+		return nil, err
 	}
 
 	// 6. Copy pure .go files to shadow
