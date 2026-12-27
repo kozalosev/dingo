@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Tokenizer converts source into tokens
@@ -289,16 +290,40 @@ func (t *Tokenizer) scanNumber(startPos token.Pos, line, col int) (Token, error)
 		t.scanner.Next()
 	}
 
+	// 0x1F, 0b1010, 0o17
+	prefix := unicode.ToLower(lastRune(t.scanner.PeekN(2)))
+	isHex := prefix == 'x'
+	if t.scanner.Peek() == '0' && (isHex || prefix == 'b' || prefix == 'o') {
+		t.scanner.SkipBytes(2)
+	} else {
+		isHex = false
+	}
+
+	isExponent := func(r rune) bool {
+		r = unicode.ToLower(r)
+		return r == 'e' && !isHex || r == 'p' && isHex
+	}
+	var last rune
 	for !t.scanner.AtEOF() {
 		r := t.scanner.Peek()
-		if r == '.' && !hasDecimal {
+		switch {
+		case r == '.' && !hasDecimal:
 			hasDecimal = true
-			t.scanner.Next()
-			continue
+		case (r == '+' || r == '-') && isExponent(last):
+		case isExponent(r):
+			hasDecimal = true
+		case unicode.IsDigit(r) || r == '_' || isHex && unicode.Is(unicode.ASCII_Hex_Digit, r):
+		default:
+			r = 0
 		}
-		if !unicode.IsDigit(r) {
+		if r == 0 {
 			break
 		}
+		last = r
+		t.scanner.Next()
+	}
+	if t.scanner.Peek() == 'i' { // imaginary
+		hasDecimal = true
 		t.scanner.Next()
 	}
 
@@ -316,6 +341,11 @@ func (t *Tokenizer) scanNumber(startPos token.Pos, line, col int) (Token, error)
 		Line:   line,
 		Column: col,
 	}, nil
+}
+
+func lastRune(s string) rune {
+	r, _ := utf8.DecodeLastRuneInString(s)
+	return r
 }
 
 // scanIdentifier scans identifier or keyword
@@ -414,6 +444,9 @@ func (t *Tokenizer) scanOperator(startPos token.Pos, line, col int) (Token, erro
 		">=": GE,
 		"&&": AND,
 		"||": OR,
+		"<<": SHL,
+		">>": SHR,
+		"&^": AND_NOT,
 	}
 
 	if kind, ok := twoChar[peek2]; ok {
@@ -447,6 +480,8 @@ func (t *Tokenizer) scanOperator(startPos token.Pos, line, col int) (Token, erro
 		'.': DOT,
 		'?': QUESTION,
 		'&': AMPERSAND,
+		'%': PERCENT,
+		'^': CARET,
 	}
 
 	if kind, ok := oneChar[r]; ok {

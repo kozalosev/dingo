@@ -37,3 +37,23 @@ func TestSkipType(t *testing.T) {
 		}
 	}
 }
+
+func TestGoOperatorsAndNumbers(t *testing.T) {
+	const src = "a % b ^ c << d >> e &^ f & 0x1F + 0b1_0 - 1e9 * 1.5e-3 / 0x1p-2 - 2i"
+	want := []TokenKind{
+		IDENT, PERCENT, IDENT, CARET, IDENT, SHL, IDENT, SHR, IDENT, AND_NOT, IDENT, AMPERSAND, INT,
+		PLUS, INT, MINUS, FLOAT, STAR, FLOAT, SLASH, FLOAT, MINUS, FLOAT, EOF,
+	}
+	tokens, err := New([]byte(src)).Tokenize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tokens) != len(want) {
+		t.Fatalf("got %d tokens, want %d: %v", len(tokens), len(want), tokens)
+	}
+	for i, tok := range tokens {
+		if tok.Kind != want[i] {
+			t.Errorf("token %d (%s): got %v, want %v", i, tok.Lit, tok.Kind, want[i])
+		}
+	}
+}
