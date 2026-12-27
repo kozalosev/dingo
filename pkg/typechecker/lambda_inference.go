@@ -1579,6 +1579,23 @@ func (inf *LambdaTypeInferrer) extractReturnExpression(body *ast.BlockStmt) ast.
 		}
 	}
 
+	// The returns can be nested: match is generated as a switch
+	var nested ast.Expr
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if nested == nil && len(n.Results) == 1 {
+				nested = n.Results[0]
+			}
+		}
+		return nested == nil
+	})
+	if nested != nil && inf.returnsOneType(body) {
+		return nested
+	}
+
 	return nil
 }
 
@@ -1604,7 +1621,7 @@ func (inf *LambdaTypeInferrer) inferStandaloneLambdas() {
 			}
 		}
 		funcLit, ok := n.(*ast.FuncLit)
-		if !ok || called[funcLit] || !inf.returnsOneType(funcLit) {
+		if !ok || called[funcLit] || !inf.returnsOneType(funcLit.Body) {
 			return true
 		}
 
@@ -1648,10 +1665,10 @@ func (inf *LambdaTypeInferrer) inferStandaloneLambdas() {
 
 // returnsOneType reports whether no two returns are known to have different types,
 // in which case the result has to stay any.
-func (inf *LambdaTypeInferrer) returnsOneType(funcLit *ast.FuncLit) bool {
+func (inf *LambdaTypeInferrer) returnsOneType(body *ast.BlockStmt) bool {
 	var first types.Type
 	same := true
-	ast.Inspect(funcLit.Body, func(n ast.Node) bool {
+	ast.Inspect(body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false

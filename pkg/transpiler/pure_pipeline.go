@@ -311,9 +311,20 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 	if opts.Debug {
 		astFilename = filename
 	}
-	transformedSource, astLineMappings, err = transformASTExpressions(transformedSource, enumRegistry, fullEnumRegistry, source, astFilename)
-	if err != nil {
-		return TranspileResult{}, fmt.Errorf("AST transform error: %w", err)
+	// Generators copy the body of a lambda and some other parts as is. Expressions in
+	// them are transformed by the next pass.
+	const maxExpressionPasses = 20
+	for pass := 0; pass < maxExpressionPasses; pass++ {
+		previous := transformedSource
+		var passMappings []sourcemap.LineMapping
+		transformedSource, passMappings, err = transformASTExpressions(transformedSource, enumRegistry, fullEnumRegistry, source, astFilename)
+		if err != nil {
+			return TranspileResult{}, fmt.Errorf("AST transform error: %w", err)
+		}
+		astLineMappings = append(astLineMappings, passMappings...)
+		if bytes.Equal(previous, transformedSource) {
+			break
+		}
 	}
 	logTiming("Step 3: AST expressions (match/lambda)", stageStart)
 

@@ -128,7 +128,7 @@ func (g *MatchCodeGen) Generate() ast.CodeGenResult {
 // generateMatchIIFE generates IIFE wrapper for match expressions.
 // Example: func() TYPE { switch ... }()
 func (g *MatchCodeGen) generateMatchIIFE() {
-	g.Write("func() interface{} {\n")
+	g.Write("func() " + typechecker.InferredType + " {\n")
 	g.generateMatchSwitch()
 	g.Write("\n}()")
 }
@@ -1509,7 +1509,7 @@ func (g *MatchCodeGen) generateResultErrArms(arms []*ast.MatchArm) {
 // wrapInIIFE wraps generated code in an IIFE for expression context.
 func (g *MatchCodeGen) wrapInIIFE(inner ast.CodeGenResult) ast.CodeGenResult {
 	var buf bytes.Buffer
-	buf.WriteString("func() interface{} {\n")
+	buf.WriteString("func() " + typechecker.InferredType + " {\n")
 	buf.Write(inner.Output)
 	buf.WriteString("}()")
 
