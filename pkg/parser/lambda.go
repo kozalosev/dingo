@@ -1,8 +1,6 @@
 package parser
 
 import (
-	"strings"
-
 	"github.com/MadAppGang/dingo/pkg/ast"
 	"github.com/MadAppGang/dingo/pkg/tokenizer"
 )
@@ -37,119 +35,35 @@ func (p *PrattParser) parseLambda() ast.Expr {
 // isTypeScriptLambda performs lookahead to detect TypeScript lambda
 // Checks if current LPAREN starts a lambda: (params) => ... or (params): RetType => ...
 func (p *PrattParser) isTypeScriptLambda() bool {
-	if !p.curTokenIs(tokenizer.LPAREN) {
-		return false
+	tokens, i := p.lookahead()
+	return tokenizer.LambdaArrow(tokens, i) > 0
+}
+
+// lookahead returns all tokens and the index of the current one.
+func (p *PrattParser) lookahead() ([]tokenizer.Token, int) {
+	// The tokenizer is always two tokens ahead (current and peek)
+	return p.tokenizer.Tokens(), p.tokenizer.SavePos() - 2
+}
+
+// parseType consumes a Go type that starts at the current token and returns its
+// source text. Reports an error and returns "" if there is no type.
+func (p *PrattParser) parseType(after string) string {
+	tokens, i := p.lookahead()
+	end := tokenizer.SkipType(tokens, i)
+	if end < 0 {
+		p.errors = append(p.errors, ParseError{
+			Pos:     p.curToken.Pos,
+			Line:    p.curToken.Line,
+			Column:  p.curToken.Column,
+			Message: "expected type after '" + after + "'",
+		})
+		return ""
 	}
-
-	// Save full parser state including tokenizer position for backtracking
-	savedState := p.saveState()
-
-	// Advance past LPAREN
-	p.nextToken()
-
-	// Check for patterns:
-	// 1. () => ...  (no params)
-	// 2. (): RetType => ...  (no params, return type)
-	// 3. (x) => ...  (single param)
-	// 4. (x): RetType => ...  (single param, return type)
-	// 5. (x: Type) => ...  (single param with Dingo-style type)
-	// 6. (x: Type): RetType => ...  (single param with Dingo-style type and return type)
-	// 7. (x, y) => ...  (multiple params)
-	// 8. (x: Type, y: Type): RetType => ...  (multiple params with types and return type)
-	// 9. (x Type) => ...  (single param with Go-style type, after TransformSource)
-	// 10. (x Type): RetType => ...  (Go-style type with return type)
-
-	isLambda := false
-
-	// Pattern 1/2: () => ... or (): RetType => ...
-	if p.curTokenIs(tokenizer.RPAREN) {
-		p.nextToken() // move past RPAREN
-		// Check for optional return type
-		if p.curTokenIs(tokenizer.COLON) {
-			p.nextToken() // move past COLON
-			if p.curTokenIs(tokenizer.IDENT) {
-				p.nextToken() // move past return type
-			}
-		}
-		if p.curTokenIs(tokenizer.ARROW) {
-			isLambda = true
-		}
-	} else if p.curTokenIs(tokenizer.IDENT) {
-		// Could be param name, scan ahead
-		p.nextToken() // move past IDENT
-
-		// Check for: RPAREN, COLON, COMMA, or IDENT (Go-style type)
-		if p.curTokenIs(tokenizer.RPAREN) {
-			// (x) - check for return type or =>
-			p.nextToken() // move past RPAREN
-			if p.curTokenIs(tokenizer.COLON) {
-				p.nextToken() // move past COLON
-				if p.curTokenIs(tokenizer.IDENT) {
-					p.nextToken() // move past return type
-				}
-			}
-			if p.curTokenIs(tokenizer.ARROW) {
-				// Pattern 3/4: (x) => or (x): RetType =>
-				isLambda = true
-			}
-		} else if p.curTokenIs(tokenizer.COLON) {
-			// Pattern 5/6/7/8: (x: Type) => or (x: Type, y: Type) =>
-			// Skip type annotation
-			p.nextToken() // move past COLON
-			if p.curTokenIs(tokenizer.IDENT) {
-				p.nextToken() // move past Type
-				if p.curTokenIs(tokenizer.RPAREN) {
-					// (x: Type) - check for return type or =>
-					p.nextToken() // move past RPAREN
-					if p.curTokenIs(tokenizer.COLON) {
-						p.nextToken() // move past COLON
-						if p.curTokenIs(tokenizer.IDENT) {
-							p.nextToken() // move past return type
-						}
-					}
-					if p.curTokenIs(tokenizer.ARROW) {
-						isLambda = true
-					}
-				} else if p.curTokenIs(tokenizer.COMMA) {
-					// Pattern 5/6/8: (x: Type, ...) - multiple typed params
-					isLambda = true
-				}
-			}
-		} else if p.curTokenIs(tokenizer.IDENT) {
-			// Pattern 9/10: Go-style type annotation (x Type) or (x Type, ...)
-			// After TransformSource, "x: Type" becomes "x Type"
-			p.nextToken() // move past Type
-			if p.curTokenIs(tokenizer.RPAREN) {
-				// (x Type) - check for return type or =>
-				p.nextToken() // move past RPAREN
-				if p.curTokenIs(tokenizer.COLON) {
-					// Dingo-style return type: ): RetType =>
-					p.nextToken() // move past COLON
-					if p.curTokenIs(tokenizer.IDENT) {
-						p.nextToken() // move past return type
-					}
-				} else if p.curTokenIs(tokenizer.IDENT) {
-					// Go-style return type (after TransformSource): ) RetType =>
-					// The colon was already transformed away
-					p.nextToken() // move past return type
-				}
-				if p.curTokenIs(tokenizer.ARROW) {
-					isLambda = true
-				}
-			} else if p.curTokenIs(tokenizer.COMMA) {
-				// Pattern 7: (x Type, ...) - multiple Go-style typed params
-				isLambda = true
-			}
-		} else if p.curTokenIs(tokenizer.COMMA) {
-			// Pattern 4: (x, ...) - multiple params without types
-			isLambda = true // Assume lambda if we see comma after param
-		}
+	text := string(p.source()[tokens[i].BytePos():tokens[end-1].ByteEnd()])
+	for ; i < end; i++ {
+		p.nextToken()
 	}
-
-	// Restore full parser state
-	p.restoreState(savedState)
-
-	return isLambda
+	return text
 }
 
 // parseRustLambda parses Rust-style lambda: |params| body or |params| -> RetType { body }
@@ -188,16 +102,7 @@ func (p *PrattParser) parseRustLambda() ast.Expr {
 	var returnType string
 	if p.curTokenIs(tokenizer.THIN_ARROW) {
 		p.nextToken() // consume ->
-		if p.curTokenIs(tokenizer.IDENT) {
-			returnType = p.curToken.Lit
-			p.nextToken()
-		} else {
-			p.errors = append(p.errors, ParseError{
-				Pos:     p.curToken.Pos,
-				Line:    p.curToken.Line,
-				Column:  p.curToken.Column,
-				Message: "expected type after '->'",
-			})
+		if returnType = p.parseType("->"); returnType == "" {
 			return nil
 		}
 	}
@@ -251,23 +156,15 @@ func (p *PrattParser) parseTSLambda() ast.Expr {
 	if p.curTokenIs(tokenizer.COLON) {
 		// Dingo-style: ): Type =>
 		p.nextToken() // consume :
-		if p.curTokenIs(tokenizer.IDENT) {
-			returnType = p.curToken.Lit
-			p.nextToken() // consume return type
-		} else {
-			p.errors = append(p.errors, ParseError{
-				Pos:     p.curToken.Pos,
-				Line:    p.curToken.Line,
-				Column:  p.curToken.Column,
-				Message: "expected type after ':'",
-			})
+		if returnType = p.parseType(":"); returnType == "" {
 			return nil
 		}
-	} else if p.curTokenIs(tokenizer.IDENT) && p.peekTokenIs(tokenizer.ARROW) {
+	} else if !p.curTokenIs(tokenizer.ARROW) {
 		// Go-style (after TransformSource): ) Type =>
 		// The colon was already transformed away by TransformSource
-		returnType = p.curToken.Lit
-		p.nextToken() // consume return type
+		if returnType = p.parseType(")"); returnType == "" {
+			return nil
+		}
 	}
 
 	// Expect =>
@@ -355,23 +252,22 @@ func (p *PrattParser) parseLambdaParams(endToken tokenizer.TokenKind) []ast.Lamb
 	}
 
 	// Parse first parameter
+	p.skipNewlines()
 	param := p.parseLambdaParam()
 	if param != nil {
 		params = append(params, *param)
 	}
 
 	// Parse remaining parameters
-	for p.peekTokenIs(tokenizer.COMMA) {
-		p.nextToken() // consume current token
+	for p.curTokenIs(tokenizer.COMMA) {
 		p.nextToken() // consume COMMA
+		p.skipNewlines()
 
 		param := p.parseLambdaParam()
 		if param != nil {
 			params = append(params, *param)
 		}
 	}
-
-	p.nextToken() // move to endToken
 
 	return params
 }
@@ -382,7 +278,10 @@ func (p *PrattParser) parseLambdaParams(endToken tokenizer.TokenKind) []ast.Lamb
 //   - x: Type        (Dingo-style with colon)
 //   - x Type         (Go-style without colon, after TransformSource)
 func (p *PrattParser) parseLambdaParam() *ast.LambdaParam {
-	if !p.curTokenIs(tokenizer.IDENT) {
+	name := p.curToken.Lit
+	if p.curTokenIs(tokenizer.UNDERSCORE) {
+		name = "_"
+	} else if !p.curTokenIs(tokenizer.IDENT) {
 		p.errors = append(p.errors, ParseError{
 			Pos:     p.curToken.Pos,
 			Line:    p.curToken.Line,
@@ -391,39 +290,31 @@ func (p *PrattParser) parseLambdaParam() *ast.LambdaParam {
 		})
 		return nil
 	}
+	p.nextToken() // consume param name
+	p.skipNewlines()
 
-	paramName := p.curToken.Lit
 	paramType := ""
-
-	// Check for type annotation: : Type (Dingo-style)
-	if p.peekTokenIs(tokenizer.COLON) {
-		p.nextToken() // consume IDENT (param name)
+	if p.curTokenIs(tokenizer.COLON) {
 		p.nextToken() // consume COLON
-
-		if p.curTokenIs(tokenizer.IDENT) {
-			paramType = p.curToken.Lit
-			// Token will be consumed by caller's nextToken()
-		} else {
-			p.errors = append(p.errors, ParseError{
-				Pos:     p.curToken.Pos,
-				Line:    p.curToken.Line,
-				Column:  p.curToken.Column,
-				Message: "expected type after ':'",
-			})
+		if paramType = p.parseType(":"); paramType == "" {
 			return nil
 		}
-	} else if p.peekTokenIs(tokenizer.IDENT) {
-		// Go-style type annotation: x Type (after TransformSource removes colon)
-		// Type is followed by COMMA, RPAREN, or PIPE (for rust-style)
-		p.nextToken() // consume param name
-		paramType = p.curToken.Lit
-		// Token will be consumed by caller's nextToken()
+	} else if !p.curTokenIs(tokenizer.COMMA) && !p.curTokenIs(tokenizer.PIPE) && !p.curTokenIs(tokenizer.RPAREN) {
+		if paramType = p.parseType(name); paramType == "" {
+			return nil
+		}
 	}
-	// If no type annotation, param name token will be consumed by caller's nextToken()
+	p.skipNewlines()
 
 	return &ast.LambdaParam{
-		Name: paramName,
+		Name: name,
 		Type: paramType,
+	}
+}
+
+func (p *PrattParser) skipNewlines() {
+	for p.curTokenIs(tokenizer.NEWLINE) {
+		p.nextToken()
 	}
 }
 
@@ -484,7 +375,10 @@ func (p *PrattParser) parseLambdaBlock() (string, bool) {
 // parseLambdaExpression parses an expression body
 // Returns the raw expression text and false (not a block)
 func (p *PrattParser) parseLambdaExpression() (string, bool) {
-	var exprTokens []string
+	// The body is cut from the source: joining tokens would lose the operators
+	// that only Go has, such as << and %.
+	start := p.curToken.BytePos()
+	end := start
 
 	// Collect tokens until natural expression boundary
 	// Stop at: comma (unless in nested parens/brackets), RPAREN (if not in call), RBRACE, semicolon, newline
@@ -528,9 +422,11 @@ func (p *PrattParser) parseLambdaExpression() (string, bool) {
 			}
 		}
 
-		exprTokens = append(exprTokens, p.curToken.Lit)
+		if !p.curTokenIs(tokenizer.COMMENT) && !p.curTokenIs(tokenizer.NEWLINE) {
+			end = p.curToken.ByteEnd()
+		}
 		p.nextToken()
 	}
 
-	return strings.Join(exprTokens, " "), false
+	return string(p.source()[start:end]), false
 }
