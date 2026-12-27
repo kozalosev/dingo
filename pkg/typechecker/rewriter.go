@@ -67,7 +67,17 @@ func (r *TypeRewriter) rewriteFuncLit(fn *ast.FuncLit, call *ast.CallExpr) {
 
 	// Look for the return statement to infer the actual type
 	var returnType types.Type
+	mismatch := false
+	setType := func(t types.Type) {
+		if returnType != nil && !types.Identical(types.Default(t), types.Default(returnType)) {
+			mismatch = true
+		}
+		returnType = t
+	}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false // its returns are not ours
+		}
 		if ret, ok := n.(*ast.ReturnStmt); ok {
 			if len(ret.Results) == 1 {
 				// Check if returning nil
@@ -80,13 +90,13 @@ func (r *TypeRewriter) rewriteFuncLit(fn *ast.FuncLit, call *ast.CallExpr) {
 					if unary.Op == token.AND {
 						// This is &tmp, get the type of tmp
 						if tv, ok := r.info.Types[unary.X]; ok {
-							returnType = types.NewPointer(tv.Type)
+							setType(types.NewPointer(tv.Type))
 						}
 					}
 				} else {
 					// Direct return
 					if tv, ok := r.info.Types[ret.Results[0]]; ok {
-						returnType = tv.Type
+						setType(tv.Type)
 					}
 				}
 			}
@@ -94,7 +104,7 @@ func (r *TypeRewriter) rewriteFuncLit(fn *ast.FuncLit, call *ast.CallExpr) {
 		return true
 	})
 
-	if returnType == nil {
+	if returnType == nil || mismatch {
 		return
 	}
 

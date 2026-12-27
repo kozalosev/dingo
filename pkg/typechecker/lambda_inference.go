@@ -1596,9 +1596,15 @@ func (inf *LambdaTypeInferrer) inferStandaloneLambdas() {
 	// 1. Have all parameters typed (not 'any')
 	// 2. Have 'any' as return type
 	// 3. Have a return expression we can analyze
+	called := make(map[*ast.FuncLit]bool)
 	ast.Inspect(inf.file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if funcLit, ok := call.Fun.(*ast.FuncLit); ok {
+				called[funcLit] = true // func() any {...}() isn't a lambda
+			}
+		}
 		funcLit, ok := n.(*ast.FuncLit)
-		if !ok {
+		if !ok || called[funcLit] || !inf.returnsOneType(funcLit) {
 			return true
 		}
 
@@ -1638,6 +1644,35 @@ func (inf *LambdaTypeInferrer) inferStandaloneLambdas() {
 
 		return true
 	})
+}
+
+// returnsOneType reports whether no two returns are known to have different types,
+// in which case the result has to stay any.
+func (inf *LambdaTypeInferrer) returnsOneType(funcLit *ast.FuncLit) bool {
+	var first types.Type
+	same := true
+	ast.Inspect(funcLit.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(n.Results) != 1 {
+				return true
+			}
+			t := inf.info.Types[n.Results[0]].Type
+			if !isUsableInferenceType(t) {
+				return true
+			}
+			t = types.Default(t)
+			if first == nil {
+				first = t
+			} else if !types.Identical(first, t) {
+				same = false
+			}
+		}
+		return true
+	})
+	return same
 }
 
 // allParamsTyped checks if all parameters in a function literal have concrete types.
