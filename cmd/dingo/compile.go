@@ -85,11 +85,15 @@ Examples:
   dingo build main.dingo                    # Compile single file
   dingo build -o myapp main.dingo           # With output name
   dingo build ./cmd/myapp                   # Package mode
+  dingo build ./...                         # Check that all packages compile
   dingo build --verbose -race ./...         # Verbose with race detector
   dingo build -ldflags="-s -w" main.dingo   # With linker flags
   dingo build --debug main.dingo            # Debug build for Delve`,
 		DisableFlagParsing: true, // Take raw args for go build passthrough
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if wantsHelp(args) {
+				return cmd.Help()
+			}
 			return runGoCommand(args, "build")
 		},
 	}
@@ -119,10 +123,19 @@ Examples:
   dingo run --debug main.dingo            # Debug run for Delve`,
 		DisableFlagParsing: true, // Take raw args for go run passthrough
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if wantsHelp(args) {
+				return cmd.Help()
+			}
 			return runGoCommand(args, "run")
 		},
 	}
 	return cmd
+}
+
+// wantsHelp reports whether the first argument asks for help. Cobra doesn't handle
+// it for commands with DisableFlagParsing.
+func wantsHelp(args []string) bool {
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "-help")
 }
 
 // runGoCommand orchestrates the full workflow for both build and run commands
@@ -151,6 +164,12 @@ func runGoCommand(args []string, goCmd string) error {
 	if err != nil {
 		// Silently use defaults - this is normal if no dingo.toml exists
 		cfg = config.DefaultConfig()
+	}
+
+	// Like go build, build the package in the current directory by default
+	if goCmd == "build" && len(opts.DingoFiles) == 0 && len(opts.GoFiles) == 0 && len(opts.PackagePaths) == 0 {
+		opts.PackagePaths = []string{"."}
+		opts.GoArgs = append(opts.GoArgs, ".")
 	}
 
 	// Resolve package paths to .dingo files
@@ -278,10 +297,11 @@ func runWithShadowBuild(opts *CompileOptions, cfg *config.Config, buildUI *ui.Si
 	var workspaceRoot string
 	var err error
 
-	if len(opts.DingoFiles) > 0 {
+	if len(opts.PackagePaths) > 0 {
+		dir, _ := splitPackagePattern(opts.PackagePaths[0])
+		workspaceRoot, err = shadow.FindWorkspaceRoot(dir)
+	} else if len(opts.DingoFiles) > 0 {
 		workspaceRoot, err = shadow.FindWorkspaceRoot(opts.DingoFiles[0])
-	} else if len(opts.PackagePaths) > 0 {
-		workspaceRoot, err = shadow.FindWorkspaceRoot(opts.PackagePaths[0])
 	} else {
 		workspaceRoot, err = shadow.FindWorkspaceRoot(".")
 	}
@@ -627,63 +647,45 @@ func invokeGoToolFromShadow(opts *CompileOptions, result *shadow.BuildResult, go
 		args = append(args, "-gcflags=all=-N -l")
 	}
 
-	// Add -o flag with path relative to shadow (output goes to workspace root)
-	if opts.OutputPath != "" && goCmd == "build" {
-		// Make output path absolute relative to workspace root
-		outputPath := opts.OutputPath
-		if !filepath.IsAbs(outputPath) {
-			outputPath = filepath.Join(workspaceRoot, outputPath)
-		}
-		args = append(args, "-o", outputPath)
-	} else if goCmd == "build" {
-		// Default output name: binary goes to workspace root
-		// Get the package name or main file name
-		var binaryName string
-		if len(opts.PackagePaths) > 0 {
-			binaryName = filepath.Base(opts.PackagePaths[0])
-		} else if len(opts.DingoFiles) > 0 {
-			binaryName = strings.TrimSuffix(filepath.Base(opts.DingoFiles[0]), ".dingo")
-		} else {
-			binaryName = "main"
-		}
-		args = append(args, "-o", filepath.Join(workspaceRoot, binaryName))
-	}
-
-	// Add Go flags from GoArgs (excluding package paths which we handle differently)
+	// Collect Go flags, excluding package paths which we handle differently
+	var goFlags []string
 	for _, arg := range opts.GoArgs {
 		// Skip package paths - we'll specify them relative to shadow
 		if !strings.HasPrefix(arg, "-") && !strings.HasSuffix(arg, ".go") {
 			continue
 		}
-		args = append(args, arg)
+		goFlags = append(goFlags, arg)
 	}
 
-	// For file mode, add only the .go files corresponding to the specified .dingo files
-	if len(opts.PackagePaths) == 0 && len(opts.DingoFiles) > 0 {
-		// Build only the files that correspond to the originally specified .dingo files
+	// Collect what to build, relative to the shadow directory
+	var targets []string
+	if len(opts.PackagePaths) == 0 {
+		// File mode: only the .go files corresponding to the specified .dingo files
 		for _, dingoFile := range opts.DingoFiles {
 			// Get relative path from workspace root
 			absDingo, _ := filepath.Abs(dingoFile)
 			relDingo, _ := filepath.Rel(workspaceRoot, absDingo)
 			relGo := strings.TrimSuffix(relDingo, ".dingo") + ".go"
-			args = append(args, relGo)
+			targets = append(targets, relGo)
 		}
-	} else if len(opts.PackagePaths) > 0 {
-		// Package mode - preserve the original package path
-		// Convert workspace-relative path to shadow-relative
+	} else {
 		for _, pkgPath := range opts.PackagePaths {
-			// Get relative path from workspace root
-			absPath, _ := filepath.Abs(pkgPath)
-			relPath, err := filepath.Rel(workspaceRoot, absPath)
-			if err != nil || relPath == "." {
-				// Can't determine or it's the workspace root - use "."
-				args = append(args, ".")
-			} else {
-				// Use relative path (e.g., ./cmd/api)
-				args = append(args, "./"+relPath)
-			}
+			targets = append(targets, shadowPackagePath(pkgPath, workspaceRoot))
 		}
 	}
+
+	// Add -o flag (output goes to workspace root)
+	if goCmd == "build" {
+		if opts.OutputPath != "" {
+			args = append(args, "-o", absOutputPath(opts.OutputPath, workspaceRoot))
+		} else if buildsSingleBinary(result.ShadowDir, goFlags, targets) {
+			// With a directory as the output, go build names the binary itself
+			args = append(args, "-o", workspaceRoot+string(filepath.Separator))
+		}
+	}
+
+	args = append(args, goFlags...)
+	args = append(args, targets...)
 
 	// Verbose: print the command
 	if opts.Verbose {
@@ -697,6 +699,72 @@ func invokeGoToolFromShadow(opts *CompileOptions, result *shadow.BuildResult, go
 	cmd.Stdin = os.Stdin
 
 	return cmd.Run()
+}
+
+// splitPackagePattern splits a trailing "/..." wildcard off a package path.
+func splitPackagePattern(pkgPath string) (dir string, recursive bool) {
+	slashed := filepath.ToSlash(pkgPath)
+	if slashed == "..." {
+		return ".", true
+	}
+	if dir, ok := strings.CutSuffix(slashed, "/..."); ok {
+		if dir == "" {
+			dir = "/"
+		}
+		return filepath.FromSlash(dir), true
+	}
+	return pkgPath, false
+}
+
+// shadowPackagePath converts a package path or pattern to one relative to the shadow directory.
+func shadowPackagePath(pkgPath, workspaceRoot string) string {
+	dir, recursive := splitPackagePattern(pkgPath)
+
+	target := "."
+	absPath, _ := filepath.Abs(dir)
+	if relPath, err := filepath.Rel(workspaceRoot, absPath); err == nil && relPath != "." {
+		target = "./" + filepath.ToSlash(relPath)
+	}
+	if recursive {
+		target += "/..."
+	}
+	return target
+}
+
+// absOutputPath resolves the -o value against the workspace root. It keeps the trailing
+// separator, which tells go build that the output is a directory.
+func absOutputPath(output, workspaceRoot string) string {
+	if filepath.IsAbs(output) {
+		return output
+	}
+	abs := filepath.Join(workspaceRoot, output)
+	if os.IsPathSeparator(output[len(output)-1]) {
+		abs += string(filepath.Separator)
+	}
+	return abs
+}
+
+// buildsSingleBinary reports whether go build would write a binary for the targets.
+// Like go build, we discard the result for several packages or a library: passing -o
+// for a library is an error. If the packages can't be listed, returns true and leaves
+// it to go build to report the problem.
+func buildsSingleBinary(shadowDir string, goFlags, targets []string) bool {
+	args := append([]string{"list", "-f", "{{.Name}}"}, goFlags...)
+	cmd := exec.Command("go", append(args, targets...)...)
+	cmd.Dir = shadowDir
+	out, err := cmd.Output()
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(string(out)) == "main"
+}
+
+// goValueFlags are go build/run flags whose value can be a separate argument.
+var goValueFlags = map[string]bool{
+	"C": true, "asmflags": true, "buildmode": true, "compiler": true, "covermode": true,
+	"coverpkg": true, "exec": true, "gccgoflags": true, "gcflags": true, "installsuffix": true,
+	"ldflags": true, "mod": true, "modfile": true, "overlay": true, "p": true, "pgo": true,
+	"pkgdir": true, "tags": true, "toolexec": true,
 }
 
 // parseCompileArgs separates dingo options from go build args
@@ -746,6 +814,16 @@ func parseCompileArgs(args []string) (*CompileOptions, error) {
 			continue
 		}
 
+		// Join "-tags foo" into "-tags=foo", so that the value isn't taken for a package
+		if name := strings.TrimLeft(arg, "-"); name != arg && goValueFlags[name] {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("%s flag requires an argument", arg)
+			}
+			opts.GoArgs = append(opts.GoArgs, arg+"="+args[i+1])
+			i++ // Skip the value since we consumed it
+			continue
+		}
+
 		// Detect .dingo files
 		if strings.HasSuffix(arg, ".dingo") {
 			opts.DingoFiles = append(opts.DingoFiles, arg)
@@ -776,13 +854,13 @@ func parseCompileArgs(args []string) (*CompileOptions, error) {
 // resolveDingoFiles finds all .dingo files from package paths
 func resolveDingoFiles(opts *CompileOptions) error {
 	for _, pkgPath := range opts.PackagePaths {
-		// Check for workspace patterns
-		if strings.Contains(pkgPath, "...") {
-			return fmt.Errorf("recursive patterns like './...' are not yet supported\nUse 'dingo go ./...' for transpile-only, or specify individual packages")
+		dir, recursive := splitPackagePattern(pkgPath)
+		if strings.Contains(dir, "...") {
+			return fmt.Errorf("unsupported pattern %s: '...' is only allowed as the last path element, like in ./...", pkgPath)
 		}
 
 		// Resolve to absolute path
-		absPath, err := filepath.Abs(pkgPath)
+		absPath, err := filepath.Abs(dir)
 		if err != nil {
 			return fmt.Errorf("failed to resolve %s: %w", pkgPath, err)
 		}
@@ -794,6 +872,12 @@ func resolveDingoFiles(opts *CompileOptions) error {
 		}
 
 		if info.IsDir() {
+			// Fail before the transpilation, go build would report the shadow directory
+			if !recursive && !hasSourceFiles(absPath) {
+				return fmt.Errorf("no Dingo or Go files in %s (use %s to build the packages inside it)",
+					absPath, strings.TrimSuffix(filepath.ToSlash(dir), "/")+"/...")
+			}
+
 			// Scan for .dingo files (recursively)
 			files, err := scanDirForDingo(absPath)
 			if err != nil {
@@ -809,6 +893,21 @@ func resolveDingoFiles(opts *CompileOptions) error {
 		}
 	}
 	return nil
+}
+
+// hasSourceFiles reports whether the directory itself contains .dingo or .go files.
+func hasSourceFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		ext := filepath.Ext(entry.Name())
+		if !entry.IsDir() && (ext == ".dingo" || ext == ".go") {
+			return true
+		}
+	}
+	return false
 }
 
 // scanDirForDingo finds all .dingo files in a directory recursively
