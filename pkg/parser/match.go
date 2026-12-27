@@ -110,10 +110,7 @@ func (p *PrattParser) parseMatchArms() ([]*ast.MatchArm, []*ast.Comment) {
 		}
 
 		// Parse match arm
-		arm := p.parseMatchArm()
-		if arm != nil {
-			arms = append(arms, arm)
-		}
+		arms = append(arms, p.parseMatchArm()...)
 	}
 
 	return arms, comments
@@ -121,10 +118,12 @@ func (p *PrattParser) parseMatchArms() ([]*ast.MatchArm, []*ast.Comment) {
 
 // parseMatchArm parses a single match arm
 // Grammar: pattern ('|' pattern)* ('if' | 'where' guard)? '=>' body ','?
-func (p *PrattParser) parseMatchArm() *ast.MatchArm {
+//
+// Alternatives are returned as separate arms that share the guard and the body,
+// so the rest of the compiler sees one pattern per arm.
+func (p *PrattParser) parseMatchArm() []*ast.MatchArm {
 	patternPos := p.curToken.Pos
 
-	// Parse pattern (with potential alternatives: pattern | pattern | ...)
 	pattern := p.parsePattern()
 	if pattern == nil {
 		return nil
@@ -133,6 +132,11 @@ func (p *PrattParser) parseMatchArm() *ast.MatchArm {
 	arm := &ast.MatchArm{
 		Pattern:    pattern,
 		PatternPos: patternPos,
+	}
+
+	alternatives, ok := p.parsePatternAlternatives()
+	if !ok {
+		return nil
 	}
 
 	// Optional guard: 'if' or 'where' expr
@@ -209,7 +213,42 @@ func (p *PrattParser) parseMatchArm() *ast.MatchArm {
 		}
 	}
 
-	return arm
+	arms := []*ast.MatchArm{arm}
+	for _, alternative := range alternatives {
+		clone := *arm
+		clone.Pattern = alternative
+		clone.PatternPos = alternative.Pos()
+		clone.Comment = nil
+		arms = append(arms, &clone)
+	}
+	return arms
+}
+
+// parsePatternAlternatives parses the ('|' pattern)* tail of an arm's pattern.
+// The '|' may also start the next line. Returns false after a syntax error.
+func (p *PrattParser) parsePatternAlternatives() ([]ast.Pattern, bool) {
+	var alternatives []ast.Pattern
+	for {
+		state := p.saveState()
+		for p.peekTokenIs(tokenizer.NEWLINE) {
+			p.nextToken()
+		}
+		if !p.peekTokenIs(tokenizer.PIPE) {
+			p.restoreState(state)
+			return alternatives, true
+		}
+		p.nextToken()
+		for p.peekTokenIs(tokenizer.NEWLINE) {
+			p.nextToken()
+		}
+		p.nextToken()
+
+		alternative := p.parsePattern()
+		if alternative == nil {
+			return nil, false
+		}
+		alternatives = append(alternatives, alternative)
+	}
 }
 
 // parsePattern parses a pattern (recursive for nested patterns)
