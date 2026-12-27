@@ -770,6 +770,11 @@ func findOperandStartWithIndex(tokens []tokenizer.Token, questionIdx int, src []
 // findNullCoalesceEnd finds the end of the right side of a null coalesce expression
 // Handles: a ?? b, a ?? b ?? c (left associative), a ?? (b + c), etc.
 func findNullCoalesceEnd(tok *tokenizer.Tokenizer, allTokens []tokenizer.Token, startIdx int) int {
+	if end := skipCoalesceOperands(allTokens, startIdx); end > 0 {
+		tok.RestorePos(end)
+		return allTokens[end-1].ByteEnd()
+	}
+
 	braceDepth := 0
 	parenDepth := 0
 	bracketDepth := 0
@@ -836,6 +841,81 @@ func findNullCoalesceEnd(tok *tokenizer.Tokenizer, allTokens []tokenizer.Token, 
 		}
 
 		tok.Advance()
+	}
+}
+
+// skipCoalesceOperands returns the index after the operands of a chain b ?? c ?? d
+// that starts at tokens[i], or -1 if an operand isn't a Go expression without
+// binary operators.
+func skipCoalesceOperands(tokens []tokenizer.Token, i int) int {
+	for {
+		for tokens[i].Kind == tokenizer.NEWLINE || tokens[i].Kind == tokenizer.COMMENT {
+			i++
+		}
+		if i = skipOperand(tokens, i); i < 0 || tokens[i].Kind != tokenizer.QUESTION_QUESTION {
+			return i
+		}
+		i++
+	}
+}
+
+// skipOperand returns the index after the operand at tokens[i], or -1.
+func skipOperand(tokens []tokenizer.Token, i int) int {
+	switch tokens[i].Kind {
+	case tokenizer.AMPERSAND, tokenizer.STAR, tokenizer.MINUS, tokenizer.PLUS, tokenizer.NOT,
+		tokenizer.CARET, tokenizer.CHAN_ARROW:
+		return skipOperand(tokens, i+1)
+
+	case tokenizer.IDENT, tokenizer.INT, tokenizer.FLOAT, tokenizer.STRING, tokenizer.CHAR,
+		tokenizer.TRUE, tokenizer.FALSE, tokenizer.NIL, tokenizer.IOTA:
+		i++
+
+	case tokenizer.LPAREN:
+		if tokenizer.LambdaArrow(tokens, i) > 0 {
+			return -1
+		}
+		if i = tokenizer.SkipBalanced(tokens, i); i < 0 {
+			return -1
+		}
+
+	case tokenizer.LBRACKET, tokenizer.MAP, tokenizer.FUNC, tokenizer.STRUCT, tokenizer.CHAN, tokenizer.INTERFACE:
+		if i = tokenizer.SkipType(tokens, i); i < 0 {
+			return -1
+		}
+		if tokens[i].Kind == tokenizer.LBRACE {
+			if i = tokenizer.SkipBalanced(tokens, i); i < 0 {
+				return -1
+			}
+		}
+
+	default:
+		return -1
+	}
+
+	for {
+		switch tokens[i].Kind {
+		case tokenizer.DOT, tokenizer.QUESTION_DOT:
+			if tokens[i+1].Kind == tokenizer.LPAREN { // type assertion
+				i++
+				continue
+			}
+			if tokens[i+1].Kind != tokenizer.IDENT {
+				return -1
+			}
+			i += 2
+		case tokenizer.LBRACE:
+			// T{...}, but if x ?? y {...}
+			if tokens[i].BytePos() != tokens[i-1].ByteEnd() {
+				return i
+			}
+			fallthrough
+		case tokenizer.LPAREN, tokenizer.LBRACKET:
+			if i = tokenizer.SkipBalanced(tokens, i); i < 0 {
+				return -1
+			}
+		default:
+			return i
+		}
 	}
 }
 

@@ -612,6 +612,7 @@ func (p *PrattParser) parseNullCoalescing(left ast.Expr) ast.Expr {
 
 	// Move to right operand
 	p.nextToken()
+	p.consumeNewlinesAndComments()
 
 	// Right-associative: use same precedence (not precedence + 1)
 	// This makes a ?? b ?? c parse as a ?? (b ?? c)
@@ -658,11 +659,12 @@ func (p *PrattParser) parseSafeNavigation(left ast.Expr) ast.Expr {
 	if p.peekTokenIs(tokenizer.LPAREN) {
 		// Method call: x?.method(args)
 		p.nextToken() // consume IDENT
-		p.nextToken() // consume LPAREN
 
 		// Parse arguments
 		args := []ast.Expr{}
-		if !p.curTokenIs(tokenizer.RPAREN) {
+		if !p.peekTokenIs(tokenizer.RPAREN) {
+			p.nextToken() // consume LPAREN
+
 			// Parse first argument
 			arg := p.ParseExpression(PrecLowest)
 			if arg != nil {
