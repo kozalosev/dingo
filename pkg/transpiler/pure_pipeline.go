@@ -371,6 +371,11 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 	}
 	logTiming("Step 3.2: Tuple pass 2", stageStart)
 
+	// Step 3.3: Adapt guard statements to calls returning (T, error)
+	if typeErr == nil && typeChecker != nil && typechecker.RewriteTupleGuards(goFile, typeChecker.Info()) {
+		typeChecker, typeErr = checkTypes()
+	}
+
 	// Step 3.4: Transform bare enum variant identifiers to constructor calls
 	// Example: `return Active` → `return NewStatusActive()` when Active is a Status variant
 	// This must run AFTER tuple pass 2 (which may re-parse) but before type checking.
