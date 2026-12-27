@@ -46,6 +46,7 @@ func extractFunctionSignatures(src []byte) string {
 	braceDepth := 0
 	parenDepth := 0
 	sigStart := -1
+	var sigBraces signatureBraces
 
 	for {
 		pos, tok, _ := s.Scan()
@@ -54,6 +55,7 @@ func extractFunctionSignatures(src []byte) string {
 		}
 
 		offset := fset.Position(pos).Offset
+		inTypeLiteral := sigBraces.next(tok)
 
 		switch state {
 		case 0: // Looking for 'func'
@@ -109,7 +111,9 @@ func extractFunctionSignatures(src []byte) string {
 			}
 
 		case 3: // Confirmed named function, collecting signature
-			if tok == token.LBRACE {
+			if inTypeLiteral {
+				// interface{} or struct{...} in the signature
+			} else if tok == token.LBRACE {
 				// Extract signature from sigStart to current position
 				sig := src[sigStart:offset]
 				result = append(result, sig...)
@@ -154,6 +158,31 @@ func extractFunctionSignatures(src []byte) string {
 	}
 
 	return string(result)
+}
+
+// signatureBraces tells the braces of interface{...} and struct{...} types in a
+// function signature from the brace that opens the function body.
+type signatureBraces struct {
+	last  token.Token
+	depth int
+}
+
+// next consumes a token and reports whether it belongs to a type literal.
+func (b *signatureBraces) next(tok token.Token) bool {
+	inside := b.depth > 0
+	switch tok {
+	case token.LBRACE:
+		if inside || b.last == token.INTERFACE || b.last == token.STRUCT {
+			b.depth++
+			inside = true
+		}
+	case token.RBRACE:
+		if inside {
+			b.depth--
+		}
+	}
+	b.last = tok
+	return inside
 }
 
 // InferReturnTypes analyzes the source to find the enclosing function's return types
@@ -878,29 +907,19 @@ func findEnclosingFunctionFallback(src []byte, exprPos int) *ast.FuncDecl {
 		lastFuncIsNamed = funcs[len(funcs)-1].isNamed
 	}
 
-	// For anonymous functions (closures), we know they have no return types
-	// (a void closure cannot propagate errors). Return a synthetic FuncDecl
-	// with a "(closure)" name and nil results to signal this to the caller.
-	if !lastFuncIsNamed {
-		syntheticName := &ast.Ident{Name: "(closure)"}
-		return &ast.FuncDecl{
-			Name: syntheticName,
-			Type: &ast.FuncType{Results: nil},
-		}
-	}
-
 	// Find the opening brace using a new scanner with new file
 	remainder := src[lastFunc:]
 	fset2 := token.NewFileSet()
 	file2 := fset2.AddFile("", fset2.Base(), len(remainder))
 	s.Init(file2, remainder, nil, 0)
 	braceOffset := -1
+	var sigBraces signatureBraces
 	for {
 		pos, tok, _ := s.Scan()
 		if tok == token.EOF {
 			break
 		}
-		if tok == token.LBRACE {
+		if !sigBraces.next(tok) && tok == token.LBRACE {
 			braceOffset = fset2.Position(pos).Offset
 			break
 		}
@@ -912,6 +931,20 @@ func findEnclosingFunctionFallback(src []byte, exprPos int) *ast.FuncDecl {
 		funcDecl = string(src[lastFunc : lastFunc+braceOffset])
 	} else {
 		funcDecl = string(src[lastFunc:exprPos])
+	}
+
+	// Closures have no name: return a synthetic FuncDecl with their signature
+	if !lastFuncIsNamed {
+		closure := &ast.FuncDecl{
+			Name: &ast.Ident{Name: "(closure)"},
+			Type: &ast.FuncType{},
+		}
+		if expr, err := parser.ParseExpr(funcDecl + " {}"); err == nil {
+			if lit, ok := expr.(*ast.FuncLit); ok {
+				closure.Type = lit.Type
+			}
+		}
+		return closure
 	}
 
 	// Parse just the signature
