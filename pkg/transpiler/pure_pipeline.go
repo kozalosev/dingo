@@ -120,6 +120,10 @@ type TranspileOptions struct {
 	// cached types instead (~0.02ms cache lookup).
 	// This is set by shadow.Builder for performance optimization.
 	TypeCache *typeloader.BuildCache
+
+	// PackageTypes resolves the types of other files and packages. Share one
+	// instance between the files of a build; nil creates one for this file.
+	PackageTypes *PackageTypes
 }
 
 // DefaultTranspileOptions returns the default transpile options.
@@ -329,7 +333,20 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 	// Step 3.1: Type-check the Go AST (needed for tuple Pass 2)
 	stageStart = time.Now()
 	pkgName := goFile.Name.Name
-	typeChecker, typeErr := typechecker.New(fset, goFile, pkgName)
+	packageTypes := opts.PackageTypes
+	if packageTypes == nil {
+		packageTypes = NewPackageTypes(workingDir, importPaths(goFile))
+	}
+	absFilename, absErr := filepath.Abs(filename)
+	if absErr != nil {
+		absFilename = filename
+	}
+	siblings := packageTypes.siblings(fset, absFilename, goFile)
+	imp := packageTypes.importerFor(filepath.Dir(absFilename))
+	checkTypes := func() (*typechecker.Checker, error) {
+		return typechecker.NewInPackage(fset, goFile, pkgName, siblings, imp)
+	}
+	typeChecker, typeErr := checkTypes()
 	logTiming("Step 3.1: typechecker.New (1st)", stageStart)
 
 	// Step 3.2: Transform tuples - Pass 2 (resolve types and generate final structs)
@@ -348,7 +365,7 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 				return TranspileResult{}, fmt.Errorf("parse error after tuple pass 2: %w", humanizeParseError(err))
 			}
 			// Re-create type checker for subsequent steps
-			typeChecker, typeErr = typechecker.New(fset, goFile, pkgName)
+			typeChecker, typeErr = checkTypes()
 		}
 		// If tuple Pass 2 fails, continue with markers (they're valid Go)
 	}
@@ -385,7 +402,7 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 			checker = typeChecker
 		} else {
 			// Create new type checker
-			checker, err = typechecker.New(fset, goFile, pkgName)
+			checker, err = checkTypes()
 		}
 		if err != nil {
 			// Type checker unavailable - will fall back to AST-based heuristics
@@ -416,7 +433,7 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 				// This is necessary because after updating lambda types,
 				// variables that previously had "invalid type" may now have
 				// correct types.
-				checker, err = typechecker.New(fset, goFile, pkgName)
+				checker, err = checkTypes()
 				if err != nil {
 					break // Type checker failed, stop
 				}
@@ -448,10 +465,9 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 
 		// Step 4.2: General type inference (IIFE return types, etc.)
 		stageStart = time.Now()
-		_, err = typechecker.RewriteSource(fset, goFile)
-		if err != nil {
-			// Type inference failed - continue without it
-			// This is acceptable since interface{} is valid Go
+		// If type inference fails, interface{} is still valid Go
+		if rewriteChecker, err := checkTypes(); err == nil {
+			typechecker.RewriteChecked(fset, goFile, rewriteChecker)
 		}
 		logTiming("Step 4.2: RewriteSource", stageStart)
 

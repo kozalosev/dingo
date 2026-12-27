@@ -49,6 +49,9 @@ type Builder struct {
 	// transpilation with all imports from all files, enabling fast type
 	// lookup during transpilation (~0.02ms instead of ~1.4s per file).
 	TypeCache *typeloader.BuildCache
+
+	// packageTypes resolves the types of other files and packages of a build.
+	packageTypes *transpiler.PackageTypes
 }
 
 // NewBuilder creates a new shadow builder
@@ -152,6 +155,7 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 			loadDir = b.WorkspaceRoot
 		}
 
+		b.packageTypes = transpiler.NewPackageTypes(loadDir, allImports)
 		b.TypeCache = typeloader.NewBuildCache(typeloader.LoaderConfig{
 			WorkingDir: loadDir,
 			FailFast:   false, // Don't fail on first error - continue with partial type info
@@ -434,6 +438,8 @@ func (b *Builder) transpileFile(dingoFile string) (string, error) {
 		InferTypes: true,
 		Debug:      b.Debug,
 		TypeCache:  b.TypeCache, // Pass pre-loaded types for performance
+
+		PackageTypes: b.packageTypes,
 	}
 	result, err := transpiler.PureASTTranspileWithMappingsOpts(src, absDingoFile, opts)
 	if err != nil {
