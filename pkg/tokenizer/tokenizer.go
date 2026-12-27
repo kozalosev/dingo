@@ -458,6 +458,14 @@ func (t *Tokenizer) scanOperator(startPos token.Pos, line, col int) (Token, erro
 
 // --- Parser helper methods ---
 
+// Tokens returns all tokens, scanning the source if it wasn't done yet.
+func (t *Tokenizer) Tokens() []Token {
+	if t.tokens == nil {
+		t.Tokenize()
+	}
+	return t.tokens
+}
+
 // Reset resets token position for re-parsing
 func (t *Tokenizer) Reset() {
 	t.pos = 0
