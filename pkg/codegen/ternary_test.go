@@ -79,8 +79,8 @@ func TestTernaryCodeGen_NoResultType(t *testing.T) {
 
 	got := string(result.Output)
 
-	// Should work without explicit return type (Go will infer)
-	if !strings.Contains(got, "func() {") {
+	// The type checker finds the type later
+	if !strings.Contains(got, "func() __dingoInferred__ {") {
 		t.Error("Missing IIFE declaration")
 	}
 	if strings.Contains(got, "func() string") || strings.Contains(got, "func() int") {
@@ -251,7 +251,7 @@ func TestTernaryCodeGen_EdgeCases(t *testing.T) {
 				FalseStr: "2",
 				// No ResultType
 			},
-			want: "func() {", // No explicit return type
+			want: "func() __dingoInferred__ {", // resolved by the type checker
 		},
 		{
 			name: "explicit result type",

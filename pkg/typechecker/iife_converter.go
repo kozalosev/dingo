@@ -231,6 +231,11 @@ func (c *IIFEConverter) convertSafeNavIIFE(varIdent *ast.Ident, returnType ast.E
 	}
 	baseExpr := tmpAssign.Rhs[0]
 
+	// A default value (c?.Name ?? def) would be lost
+	if !returnsOnlyNilEarly(body.List) {
+		return nil
+	}
+
 	// Collect all tmp variable mappings
 	tmpExprs := map[string]ast.Expr{
 		tmpIdent.Name: baseExpr,
@@ -270,6 +275,13 @@ func (c *IIFEConverter) convertSafeNavIIFE(varIdent *ast.Ident, returnType ast.E
 
 	// Resolve the value expression
 	fullValueExpr := c.resolveExpr(valueExpr, tmpExprs)
+
+	// Calls would be repeated in the condition and in the value
+	for _, expr := range tmpExprs {
+		if containsCall(expr) {
+			return nil
+		}
+	}
 
 	// Build nil checks for all intermediate expressions
 	// For user.Settings?.Language: check user.Settings != nil
@@ -333,6 +345,43 @@ func (c *IIFEConverter) convertSafeNavIIFE(varIdent *ast.Ident, returnType ast.E
 	}
 
 	return []ast.Stmt{varDecl, ifStmt}
+}
+
+// returnsOnlyNilEarly reports whether all statements before the last one are
+// assignments or if x { return nil }, and the last one is a return.
+func returnsOnlyNilEarly(stmts []ast.Stmt) bool {
+	last := len(stmts) - 1
+	for _, stmt := range stmts[:last] {
+		switch s := stmt.(type) {
+		case *ast.AssignStmt:
+		case *ast.IfStmt:
+			if s.Init != nil || s.Else != nil || len(s.Body.List) != 1 {
+				return false
+			}
+			ret, ok := s.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				return false
+			}
+			if ident, ok := ret.Results[0].(*ast.Ident); !ok || ident.Name != "nil" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	_, ok := stmts[last].(*ast.ReturnStmt)
+	return ok
+}
+
+func containsCall(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if _, ok := n.(*ast.CallExpr); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // isTmpVar checks if a name is a temp variable (tmp, tmp1, tmp2, etc.)
