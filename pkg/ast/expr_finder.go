@@ -77,7 +77,7 @@ type ExprLocation struct {
 	// Statement-level information for human-like code generation
 	StatementStart int    // containing statement start byte offset
 	StatementEnd   int    // containing statement end byte offset
-	VarName        string // for assignments: the variable name being assigned
+	VarName        string // for `x := expr`: x; empty for other assignments
 }
 
 // FindDingoExpressions scans source code and returns all match and lambda expression locations
@@ -547,29 +547,18 @@ func detectContextFromTokens(tokens []tokenizer.Token, exprTokenIdx int, exprEnd
 		tok := tokens[i]
 
 		switch tok.Kind {
-		case tokenizer.DEFINE: // :=
+		case tokenizer.DEFINE, tokenizer.ASSIGN: // := and =
+			if !isSimpleDefinition(tokens, i) {
+				// a.b = expr, var x T = expr, if x := expr; ... can't be turned into
+				// a declaration of x followed by statements that set it. An empty
+				// VarName means that only the expression can be replaced.
+				result = argumentContext(tokens, i, exprTokenIdx)
+				result.Context = ContextAssignment
+				return result
+			}
 			result.Context = ContextAssignment
-			// Find the variable name (should be the IDENT before :=)
-			if i > 0 && tokens[i-1].Kind == tokenizer.IDENT {
-				result.VarName = tokens[i-1].Lit
-				// Statement starts at the identifier
-				result.StatementStart = tokens[i-1].BytePos()
-			}
-			// Find statement end (use exprEnd if provided, otherwise search)
-			if exprEnd > 0 {
-				result.StatementEnd = exprEnd
-			} else {
-				result.StatementEnd = findStatementEndFromTokens(tokens, exprTokenIdx)
-			}
-			return result
-
-		case tokenizer.ASSIGN: // =
-			result.Context = ContextAssignment
-			// Find the variable name (should be the IDENT before =)
-			if i > 0 && tokens[i-1].Kind == tokenizer.IDENT {
-				result.VarName = tokens[i-1].Lit
-				result.StatementStart = tokens[i-1].BytePos()
-			}
+			result.VarName = tokens[i-1].Lit
+			result.StatementStart = tokens[i-1].BytePos()
 			// Find statement end (use exprEnd if provided, otherwise search)
 			if exprEnd > 0 {
 				result.StatementEnd = exprEnd
@@ -590,15 +579,7 @@ func detectContextFromTokens(tokens []tokenizer.Token, exprTokenIdx int, exprEnd
 			return result
 
 		case tokenizer.LPAREN, tokenizer.COMMA:
-			result.Context = ContextArgument
-			// For argument context, find the start of the containing statement
-			// Scan backward to find newline/semicolon/brace that starts the statement
-			stmtStartIdx := findStatementStartFromTokens(tokens, i)
-			if stmtStartIdx >= 0 && stmtStartIdx < len(tokens) {
-				result.StatementStart = tokens[stmtStartIdx].BytePos()
-			}
-			result.StatementEnd = findStatementEndFromTokens(tokens, exprTokenIdx)
-			return result
+			return argumentContext(tokens, i, exprTokenIdx)
 
 		case tokenizer.NEWLINE, tokenizer.SEMICOLON, tokenizer.LBRACE:
 			// Hit statement boundary without finding context marker
@@ -606,6 +587,33 @@ func detectContextFromTokens(tokens []tokenizer.Token, exprTokenIdx int, exprEnd
 		}
 	}
 
+	return result
+}
+
+// isSimpleDefinition reports whether tokens[i] is := in a statement `x := expr`.
+func isSimpleDefinition(tokens []tokenizer.Token, i int) bool {
+	if tokens[i].Kind != tokenizer.DEFINE || i == 0 || tokens[i-1].Kind != tokenizer.IDENT {
+		return false
+	}
+	if i == 1 {
+		return true
+	}
+	switch tokens[i-2].Kind {
+	case tokenizer.NEWLINE, tokenizer.SEMICOLON, tokenizer.LBRACE, tokenizer.RBRACE, tokenizer.COLON, tokenizer.COMMENT:
+		return true
+	}
+	return false
+}
+
+// argumentContext returns the context of an expression inside a statement, where
+// fromIdx is a token between the start of the statement and the expression.
+func argumentContext(tokens []tokenizer.Token, fromIdx, exprTokenIdx int) ContextInfo {
+	result := ContextInfo{Context: ContextArgument}
+	// Scan backward to find newline/semicolon/brace that starts the statement
+	if start := findStatementStartFromTokens(tokens, fromIdx); start >= 0 && start < len(tokens) {
+		result.StatementStart = tokens[start].BytePos()
+	}
+	result.StatementEnd = findStatementEndFromTokens(tokens, exprTokenIdx)
 	return result
 }
 
@@ -917,67 +925,77 @@ func findMatchingColon(tokens []tokenizer.Token, questionIdx int) int {
 		return -1
 	}
 
-	// Track nesting depth to handle nested ternaries and other structures
-	depth := 0
-	parenDepth := 0
-	braceDepth := 0
-	bracketDepth := 0
+	nested := 0   // nested ternaries
+	brackets := 0 // (), [] and {}
 
 	for i := questionIdx + 1; i < len(tokens); i++ {
-		tok := tokens[i]
-
-		switch tok.Kind {
-		case tokenizer.LPAREN:
-			parenDepth++
-		case tokenizer.RPAREN:
-			parenDepth--
-		case tokenizer.LBRACE:
-			braceDepth++
-		case tokenizer.RBRACE:
-			braceDepth--
-			// If we hit } at depth 0, we're leaving the statement
-			if braceDepth < 0 {
-				return -1
+		switch tokens[i].Kind {
+		case tokenizer.LPAREN, tokenizer.LBRACE, tokenizer.LBRACKET:
+			brackets++
+		case tokenizer.RPAREN, tokenizer.RBRACE, tokenizer.RBRACKET:
+			brackets--
+			if brackets < 0 {
+				return -1 // the end of the enclosing expression or block
 			}
-		case tokenizer.LBRACKET:
-			bracketDepth++
-		case tokenizer.RBRACKET:
-			bracketDepth--
 		case tokenizer.QUESTION:
-			// Nested ternary - increase depth
-			if i+1 < len(tokens) {
-				next := tokens[i+1]
-				if next.Kind != tokenizer.QUESTION && next.Kind != tokenizer.DOT {
-					depth++
-				}
+			if brackets == 0 {
+				nested++
 			}
 		case tokenizer.COLON:
-			// Check if this colon is at our depth level
-			if depth == 0 && parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 {
-				// Found the matching colon!
-				return i
-			}
-			// If depth > 0, this belongs to a nested ternary
-			if depth > 0 {
-				depth--
-			} else {
-				// Colon in wrong context (like case:, struct field, etc.)
-				return -1
+			// Colons in brackets belong to slices, composite literals and so on
+			if brackets == 0 {
+				if nested == 0 {
+					return i
+				}
+				nested--
 			}
 		case tokenizer.SEMICOLON, tokenizer.COMMA:
-			// Statement/argument terminators at depth 0 mean no matching colon
-			if depth == 0 && parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 {
+			if brackets == 0 {
 				return -1
 			}
-		case tokenizer.NEWLINE, tokenizer.COMMENT:
-			// Skip newlines and comments - ternaries can be multi-line
-			continue
+		case tokenizer.NEWLINE:
+			if brackets == 0 && !continuesOnNextLine(tokens, i) {
+				return -1
+			}
 		case tokenizer.EOF:
 			return -1
 		}
 	}
 
 	return -1
+}
+
+// continuesOnNextLine reports whether the expression before the newline at
+// tokens[i] goes on after it: it ends with an operator, like in Go, or the next
+// line starts with a token that can only continue an expression.
+func continuesOnNextLine(tokens []tokenizer.Token, i int) bool {
+	prev := i - 1
+	for prev >= 0 && (tokens[prev].Kind == tokenizer.NEWLINE || tokens[prev].Kind == tokenizer.COMMENT) {
+		prev--
+	}
+	if prev >= 0 {
+		switch kind := tokens[prev].Kind; {
+		case isOperator(kind), kind == tokenizer.QUESTION, kind == tokenizer.COLON,
+			kind == tokenizer.DOT, kind == tokenizer.QUESTION_DOT:
+			return true
+		}
+	}
+
+	next := i + 1
+	for next < len(tokens) && (tokens[next].Kind == tokenizer.NEWLINE || tokens[next].Kind == tokenizer.COMMENT) {
+		next++
+	}
+	if next == len(tokens) {
+		return false
+	}
+	switch kind := tokens[next].Kind; kind {
+	case tokenizer.QUESTION, tokenizer.COLON, tokenizer.DOT, tokenizer.QUESTION_DOT:
+		return true
+	case tokenizer.STAR, tokenizer.AMPERSAND, tokenizer.PLUS, tokenizer.MINUS, tokenizer.CARET, tokenizer.NOT, tokenizer.PIPE:
+		return false // unary operators or a lambda in a new statement
+	default:
+		return isOperator(kind)
+	}
 }
 
 // findTernaryCondStart scans backward from questionIdx to find where the condition starts
@@ -1105,43 +1123,15 @@ func findTernaryFalseEnd(tokens []tokenizer.Token, colonIdx int, src []byte) int
 			}
 			return tok.BytePos()
 		case tokenizer.NEWLINE:
-			// Newlines can appear in multi-line ternaries
-			// At depth 0, check if next token continues the expression
-			if depth == 0 && ternaryDepth == 0 {
-				// Look ahead to see if the expression continues after newline
-				if i+1 < len(tokens) {
-					nextTok := tokens[i+1]
-					// Keywords like let, return, func, var, const, type, etc. start new statements
-					if isStatementStartKeyword(nextTok.Kind) {
-						return tokens[i-1].ByteEnd()
-					}
-					// If next token can start/continue an expression, check more carefully
-					if isExprToken(nextTok.Kind) || isOperator(nextTok.Kind) {
-						// For IDENT specifically, need to check if it looks like a new statement
-						// e.g., "let x = ..." after a ternary should NOT be included
-						if nextTok.Kind == tokenizer.IDENT {
-							// If we see IDENT followed by := or =, it's a new statement
-							if i+2 < len(tokens) {
-								afterIdent := tokens[i+2]
-								if afterIdent.Kind == tokenizer.DEFINE || afterIdent.Kind == tokenizer.ASSIGN {
-									return tokens[i-1].ByteEnd()
-								}
-							}
-						}
-						// Continue scanning - expression continues
-					} else {
-						// Next token doesn't continue expression - terminate here
-						return tokens[i-1].ByteEnd()
-					}
-				} else {
-					// No more tokens after newline
-					return tokens[i-1].ByteEnd()
-				}
+			if depth == 0 && ternaryDepth == 0 && !continuesOnNextLine(tokens, i) {
+				return tokens[i-1].ByteEnd()
 			}
 			// If inside delimiters or nested ternary, newline doesn't terminate
 		case tokenizer.COMMENT:
-			// Skip comments - ternaries can have comments
-			continue
+			// A line comment would hide the generated code after it
+			if depth == 0 && ternaryDepth == 0 {
+				return tokens[i-1].ByteEnd()
+			}
 		default:
 			// For non-delimiters, check if we're still in expression
 			if depth == 0 && ternaryDepth == 0 {
@@ -1191,6 +1181,8 @@ func isOperator(kind tokenizer.TokenKind) bool {
 	case tokenizer.PLUS, tokenizer.MINUS, tokenizer.STAR, tokenizer.SLASH,
 		tokenizer.AND, tokenizer.OR, tokenizer.EQ,
 		tokenizer.NE, tokenizer.LT, tokenizer.GT, tokenizer.LE, tokenizer.GE,
+		tokenizer.PERCENT, tokenizer.PIPE, tokenizer.CARET, tokenizer.AMPERSAND,
+		tokenizer.SHL, tokenizer.SHR, tokenizer.AND_NOT, tokenizer.NOT,
 		tokenizer.QUESTION_QUESTION:
 		return true
 	}
