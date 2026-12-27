@@ -19,7 +19,7 @@ func SkipType(tokens []Token, i int) int {
 		return -1
 
 	case LBRACKET: // []T, [N]T, [...]T
-		if i = skipBalanced(tokens, i); i < 0 {
+		if i = SkipBalanced(tokens, i); i < 0 {
 			return -1
 		}
 		return SkipType(tokens, i)
@@ -50,11 +50,11 @@ func SkipType(tokens []Token, i int) int {
 		if kindAt(tokens, i+1) != LPAREN {
 			return -1
 		}
-		if i = skipBalanced(tokens, i+1); i < 0 {
+		if i = SkipBalanced(tokens, i+1); i < 0 {
 			return -1
 		}
 		if kindAt(tokens, i) == LPAREN {
-			return skipBalanced(tokens, i)
+			return SkipBalanced(tokens, i)
 		}
 		if end := SkipType(tokens, i); end > 0 {
 			return end
@@ -65,7 +65,7 @@ func SkipType(tokens []Token, i int) int {
 		if kindAt(tokens, i+1) != LBRACE {
 			return -1
 		}
-		return skipBalanced(tokens, i+1)
+		return SkipBalanced(tokens, i+1)
 
 	case IDENT:
 		i++
@@ -99,7 +99,7 @@ func LambdaArrow(tokens []Token, i int) int {
 	if kindAt(tokens, i) != LPAREN {
 		return -1
 	}
-	if i = skipBalanced(tokens, i); i < 0 {
+	if i = SkipBalanced(tokens, i); i < 0 {
 		return -1
 	}
 	if kindAt(tokens, i) == ARROW {
@@ -165,8 +165,8 @@ func kindAt(tokens []Token, i int) TokenKind {
 	return tokens[i].Kind
 }
 
-// skipBalanced returns the index after the bracket that closes tokens[i], or -1.
-func skipBalanced(tokens []Token, i int) int {
+// SkipBalanced returns the index after the bracket that closes tokens[i], or -1.
+func SkipBalanced(tokens []Token, i int) int {
 	depth := 0
 	for ; i < len(tokens); i++ {
 		switch tokens[i].Kind {
