@@ -43,7 +43,7 @@ func TestNewBuilder(t *testing.T) {
 		t.Errorf("Expected WorkspaceRoot /tmp/test, got %s", builder.WorkspaceRoot)
 	}
 
-	if builder.ShadowDir != "/tmp/test/build" {
+	if builder.ShadowDir != filepath.FromSlash("/tmp/test/build") {
 		t.Errorf("Expected ShadowDir /tmp/test/build, got %s", builder.ShadowDir)
 	}
 }
