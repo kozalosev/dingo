@@ -114,9 +114,9 @@ func (p *PrattParser) hasColonAfterToken() bool {
 }
 
 // maxTernaryLookahead limits how many tokens we scan looking for ternary colon.
-// 20 tokens covers most reasonable ternary expressions (e.g., `cond ? fn(a,b,c) : d`)
-// while preventing O(n) scanning on pathological inputs.
-const maxTernaryLookahead = 20
+// It must cover function and composite literals in the true branch, while preventing
+// O(n) scanning on pathological inputs.
+const maxTernaryLookahead = 500
 
 // hasTernaryColon performs limited lookahead to detect ternary pattern
 // Scans ahead to find : that would indicate ternary, respecting nesting

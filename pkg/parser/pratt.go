@@ -50,6 +50,16 @@ var operatorPrecedence = map[tokenizer.TokenKind]int{
 	tokenizer.MINUS: PrecAdditive,   // -
 	tokenizer.STAR:  PrecMultiply,   // *
 	tokenizer.SLASH: PrecMultiply,   // /
+
+	tokenizer.PIPE:      PrecAdditive, // |
+	tokenizer.CARET:     PrecAdditive, // ^
+	tokenizer.PERCENT:   PrecMultiply, // %
+	tokenizer.SHL:       PrecMultiply, // <<
+	tokenizer.SHR:       PrecMultiply, // >>
+	tokenizer.AMPERSAND: PrecMultiply, // &
+	tokenizer.AND_NOT:   PrecMultiply, // &^
+
+	tokenizer.LBRACE: PrecCall, // T{} (composite literal)
 }
 
 // PrattParser implements a Pratt parser for expressions
@@ -96,6 +106,7 @@ func NewPrattParser(t *tokenizer.Tokenizer) *PrattParser {
 	p.registerPrefix(tokenizer.INT, p.parseIntegerLiteral)
 	p.registerPrefix(tokenizer.FLOAT, p.parseFloatLiteral)
 	p.registerPrefix(tokenizer.STRING, p.parseStringLiteral)
+	p.registerPrefix(tokenizer.CHAR, p.parseStringLiteral)
 	p.registerPrefix(tokenizer.TRUE, p.parseBoolLiteral)
 	p.registerPrefix(tokenizer.FALSE, p.parseBoolLiteral)
 	p.registerPrefix(tokenizer.NIL, p.parseNilLiteral)
@@ -105,7 +116,18 @@ func NewPrattParser(t *tokenizer.Tokenizer) *PrattParser {
 	p.registerPrefix(tokenizer.STAR, p.parseUnaryExpr)  // *x (dereference)
 	p.registerPrefix(tokenizer.MINUS, p.parseUnaryExpr) // -x (negation)
 	p.registerPrefix(tokenizer.NOT, p.parseUnaryExpr)   // !x (logical not)
-	p.registerPrefix(tokenizer.AND, p.parseUnaryExpr)   // &x (address-of)
+	p.registerPrefix(tokenizer.PLUS, p.parseUnaryExpr)  // +x
+	for _, op := range []tokenizer.TokenKind{tokenizer.AMPERSAND, tokenizer.CARET, tokenizer.CHAN_ARROW} {
+		p.registerPrefix(op, p.parseUnaryExpr) // &x, ^x, <-ch
+	}
+
+	// Composite literals, conversions and function literals: []T{}, []byte(s), func() {}
+	for _, kind := range []tokenizer.TokenKind{
+		tokenizer.LBRACKET, tokenizer.MAP, tokenizer.FUNC, tokenizer.STRUCT, tokenizer.CHAN, tokenizer.INTERFACE,
+	} {
+		p.registerPrefix(kind, p.parseTypeExpr)
+	}
+	p.registerInfix(tokenizer.LBRACE, p.parseCompositeLit)
 
 	// Register infix parse functions for Dingo operators
 	p.registerInfix(tokenizer.QUESTION, p.parseQuestionOperator)
@@ -122,6 +144,8 @@ func NewPrattParser(t *tokenizer.Tokenizer) *PrattParser {
 		tokenizer.OR, tokenizer.AND,
 		tokenizer.EQ, tokenizer.NE, tokenizer.LT, tokenizer.GT, tokenizer.LE, tokenizer.GE,
 		tokenizer.PLUS, tokenizer.MINUS, tokenizer.STAR, tokenizer.SLASH,
+		tokenizer.PIPE, tokenizer.CARET, tokenizer.PERCENT, tokenizer.SHL, tokenizer.SHR,
+		tokenizer.AMPERSAND, tokenizer.AND_NOT,
 	}
 	for _, op := range binaryOps {
 		p.registerInfix(op, p.parseBinaryExpr)
@@ -228,6 +252,9 @@ func (p *PrattParser) ParseExpression(minPrec int) ast.Expr {
 
 	// Parse infix/postfix expressions while precedence allows
 	for !p.peekTokenIs(tokenizer.EOF) && !p.peekTokenIs(tokenizer.SEMICOLON) && minPrec < p.peekPrecedence() {
+		if p.peekTokenIs(tokenizer.LBRACE) && !p.isCompositeLit(leftExpr) {
+			return leftExpr
+		}
 		infix := p.infixParseFns[p.peekToken.Kind]
 		if infix == nil {
 			return leftExpr
@@ -317,8 +344,6 @@ func (p *PrattParser) parseUnaryExpr() ast.Expr {
 			opLit = "-"
 		case tokenizer.NOT:
 			opLit = "!"
-		case tokenizer.AND:
-			opLit = "&"
 		}
 	}
 
@@ -326,11 +351,77 @@ func (p *PrattParser) parseUnaryExpr() ast.Expr {
 
 	// Parse operand with high precedence (unary binds tightly)
 	operand := p.ParseExpression(PrecUnary)
+	if operand == nil {
+		return nil // the error is already reported
+	}
 
 	return &ast.RawExpr{
 		StartPos: opToken.Pos,
 		EndPos:   operand.End(),
 		Text:     opLit + operand.String(),
+	}
+}
+
+// parseTypeExpr parses an expression that starts with a type literal: a composite
+// literal []T{...}, a function literal func() {...} or the type of a conversion.
+func (p *PrattParser) parseTypeExpr() ast.Expr {
+	tokens, start := p.lookahead()
+	end := tokenizer.SkipType(tokens, start)
+	if end < 0 {
+		p.noPrefixParseFnError(p.curToken.Kind)
+		return nil
+	}
+	if end < len(tokens) && tokens[end].Kind == tokenizer.LBRACE {
+		if end = tokenizer.SkipBalanced(tokens, end); end < 0 {
+			p.noPrefixParseFnError(tokenizer.LBRACE)
+			return nil
+		}
+	}
+	return p.takeTokens(p.curToken, start, end)
+}
+
+// isCompositeLit reports whether the brace after left starts a composite literal
+// and not a block. As the parser doesn't know types, it relies on formatting:
+// T{...}, but match x {...}.
+func (p *PrattParser) isCompositeLit(left ast.Expr) bool {
+	if p.peekToken.BytePos() != p.curToken.ByteEnd() {
+		return false
+	}
+	switch left.(type) {
+	case *ast.DingoIdent, *ast.RawExpr:
+		return p.curTokenIs(tokenizer.IDENT) || p.curTokenIs(tokenizer.RBRACKET)
+	}
+	return false
+}
+
+// parseCompositeLit parses {...} after a type name.
+func (p *PrattParser) parseCompositeLit(left ast.Expr) ast.Expr {
+	tokens, start := p.lookahead()
+	end := tokenizer.SkipBalanced(tokens, start)
+	if end < 0 {
+		p.noPrefixParseFnError(tokenizer.LBRACE)
+		return nil
+	}
+	body := p.takeTokens(p.curToken, start, end)
+	return &ast.RawExpr{
+		StartPos: left.Pos(),
+		EndPos:   body.End(),
+		Text:     p.exprToString(left) + body.String(),
+	}
+}
+
+// takeTokens returns the source of tokens[start:end], where the first one is the
+// current token, and moves to the last one.
+func (p *PrattParser) takeTokens(first tokenizer.Token, start, end int) ast.Expr {
+	tokens, _ := p.lookahead()
+	last := tokens[end-1]
+	for i := start; i < end-1; i++ {
+		p.nextToken()
+	}
+	return &ast.RawExpr{
+		StartPos: first.Pos,
+		EndPos:   last.End,
+		Text:     string(p.source()[first.BytePos():last.ByteEnd()]),
 	}
 }
 
@@ -831,6 +922,17 @@ func (p *PrattParser) parseIndexExpr(left ast.Expr) ast.Expr {
 	// Current token is LBRACKET '['
 	lbracketPos := p.curToken.Pos
 
+	// x[i], x[a:b] and F[int, string] without Dingo expressions are copied as is
+	tokens, start := p.lookahead()
+	if end := tokenizer.SkipBalanced(tokens, start); end > 0 && !hasDingoSyntax(tokens[start:end]) {
+		index := p.takeTokens(p.curToken, start, end)
+		return &ast.RawExpr{
+			StartPos: left.Pos(),
+			EndPos:   index.End(),
+			Text:     p.exprToString(left) + index.String(),
+		}
+	}
+
 	p.nextToken() // consume '['
 
 	// Parse the index expression
@@ -867,6 +969,18 @@ func (p *PrattParser) parseIndexExpr(left ast.Expr) ast.Expr {
 		EndPos:   rbracketPos,
 		Text:     fullText,
 	}
+}
+
+// hasDingoSyntax reports whether the tokens may contain a Dingo expression.
+func hasDingoSyntax(tokens []tokenizer.Token) bool {
+	for _, tok := range tokens {
+		switch tok.Kind {
+		case tokenizer.QUESTION, tokenizer.QUESTION_QUESTION, tokenizer.QUESTION_DOT,
+			tokenizer.MATCH, tokenizer.ARROW, tokenizer.PIPE:
+			return true
+		}
+	}
+	return false
 }
 
 // addError is a helper to add errors with current token position
@@ -1024,6 +1138,7 @@ func (p *PrattParser) parseBinaryExpr(left ast.Expr) ast.Expr {
 	precedence := p.curPrecedence()
 
 	p.nextToken() // consume operator
+	p.consumeNewlinesAndComments()
 
 	// Left-associative: parse right operand at precedence + 1
 	// This prevents same-precedence operators from binding on the right

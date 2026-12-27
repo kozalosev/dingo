@@ -106,6 +106,11 @@ const (
 	AMPERSAND  // &
 	ELLIPSIS   // ...
 	CHAN_ARROW // <-
+	PERCENT    // %
+	CARET      // ^
+	SHL        // <<
+	SHR        // >>
+	AND_NOT    // &^
 
 	// Boundaries (help with expression extraction)
 	NEWLINE // explicit newline tracking for position accuracy
@@ -188,6 +193,11 @@ var tokenKindStrings = map[TokenKind]string{
 	FALSE:             "false",
 	IOTA:              "iota",
 	AMPERSAND:         "&",
+	PERCENT:           "%",
+	CARET:             "^",
+	SHL:               "<<",
+	SHR:               ">>",
+	AND_NOT:           "&^",
 	ELLIPSIS:          "...",
 	CHAN_ARROW:        "<-",
 	NEWLINE:           "NEWLINE",
