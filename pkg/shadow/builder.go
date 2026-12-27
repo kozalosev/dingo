@@ -42,7 +42,6 @@ type Builder struct {
 	// OnProgress is called during transpilation to report progress
 	OnProgress ProgressCallback
 
-
 	// TypeCache provides pre-loaded type information for multi-file builds.
 	// When DINGO_FULL_TYPE_RESOLUTION=1, this cache is populated before
 	// transpilation with all imports from all files, enabling fast type
@@ -56,9 +55,9 @@ func NewBuilder(workspaceRoot, shadowDir string, cfg *config.Config) *Builder {
 		shadowDir = "build"
 	}
 	return &Builder{
-		WorkspaceRoot:  workspaceRoot,
-		ShadowDir:      filepath.Join(workspaceRoot, shadowDir),
-		Config:         cfg,
+		WorkspaceRoot: workspaceRoot,
+		ShadowDir:     filepath.Join(workspaceRoot, shadowDir),
+		Config:        cfg,
 	}
 }
 
@@ -193,6 +192,12 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 	}
 	result.CopiedFiles = append(result.CopiedFiles, copiedGo...)
 
+	resources, err := b.copyResources()
+	if err != nil {
+		return nil, fmt.Errorf("failed to copy resources: %w", err)
+	}
+	result.CopiedFiles = append(result.CopiedFiles, resources...)
+
 	// 7. Handle vendor directory if present
 	if err := b.handleVendor(); err != nil {
 		return nil, fmt.Errorf("failed to handle vendor directory: %w", err)
@@ -206,7 +211,7 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 		}
 		current.Outputs = append(current.Outputs, filepath.ToSlash(rel))
 	}
-	for _, file := range copiedGo {
+	for _, file := range append(copiedGo, resources...) {
 		current.Outputs = append(current.Outputs, filepath.ToSlash(file))
 	}
 	if err := b.removeStale(previous, current); err != nil {
