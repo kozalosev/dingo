@@ -761,6 +761,7 @@ func (p *PrattParser) parseCallExpr(left ast.Expr) ast.Expr {
 
 	// Parse arguments as Expr (preserving AST for Dingo expressions)
 	var argsExpr []ast.Expr
+	spread := "" // "..." after the last argument: f(args...)
 	if !p.peekTokenIs(tokenizer.RPAREN) {
 		// Parse first argument
 		p.nextToken()
@@ -777,6 +778,11 @@ func (p *PrattParser) parseCallExpr(left ast.Expr) ast.Expr {
 			if arg != nil {
 				argsExpr = append(argsExpr, arg)
 			}
+		}
+
+		if p.peekTokenIs(tokenizer.ELLIPSIS) {
+			p.nextToken()
+			spread = p.curToken.Lit
 		}
 	}
 
@@ -811,7 +817,7 @@ func (p *PrattParser) parseCallExpr(left ast.Expr) ast.Expr {
 		argsText += arg.String()
 	}
 
-	fullText := funcText + "(" + argsText + ")"
+	fullText := funcText + "(" + argsText + spread + ")"
 
 	_ = lparenPos // suppress unused warning
 
