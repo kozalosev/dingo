@@ -3,6 +3,7 @@ package codegen
 import (
 	"bytes"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/scanner"
 	"go/token"
@@ -165,18 +166,24 @@ func InferReturnTypes(src []byte, exprPos int) []string {
 		return []string{"nil"} // Fallback
 	}
 
-	returnTypes := parseReturnTypes(funcDecl)
-	if len(returnTypes) == 0 {
+	if funcDecl.Type == nil || funcDecl.Type.Results == nil {
 		return []string{}
 	}
 
-	// Convert types to zero values (excluding the last one which is err)
-	zeroValues := make([]string, len(returnTypes)-1)
-	for i := 0; i < len(returnTypes)-1; i++ {
-		zeroValues[i] = zeroValueFor(returnTypes[i])
+	zeroValues := []string{}
+	for _, field := range funcDecl.Type.Results.List {
+		zeroValue := zeroValueOf(src, field.Type)
+		// Handle multiple names: (a, b int) counts as 2 returns
+		for range max(1, len(field.Names)) {
+			zeroValues = append(zeroValues, zeroValue)
+		}
+	}
+	if len(zeroValues) == 0 {
+		return zeroValues
 	}
 
-	return zeroValues
+	// The last value is the error being propagated
+	return zeroValues[:len(zeroValues)-1]
 }
 
 // InferReturnTypeNames analyzes the source to find the enclosing function's return types
@@ -1235,49 +1242,61 @@ func ExtractResultOkType(typeStr string) string {
 	return ""
 }
 
-// zeroValueFor returns the zero value for a given type name.
-// NOTE: This operates on type name strings from go/ast (parsed data),
-// not source code bytes. Simple prefix checks are used instead of strings package.
-func zeroValueFor(typeName string) string {
-	switch typeName {
-	case "int", "int8", "int16", "int32", "int64",
-		"uint", "uint8", "uint16", "uint32", "uint64",
-		"float32", "float64", "byte", "rune":
-		return "0"
-	case "bool":
-		return "false"
-	case "string":
-		return `""`
-	case "error":
+// zeroValueOf returns the zero value of a type as Go source. Named types can be
+// anything (time.Duration is an integer, http.Handler an interface), so types
+// that aren't declared in src get *new(T), which is valid for all of them.
+func zeroValueOf(src []byte, typ ast.Expr) string {
+	switch t := typ.(type) {
+	case *ast.StarExpr, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType:
 		return "nil"
-	case "interface{}", "any":
+	case *ast.ParenExpr:
+		return zeroValueOf(src, t.X)
+	case *ast.ArrayType:
+		if t.Len == nil {
+			return "nil"
+		}
+	case *ast.Ident:
+		switch t.Name {
+		case "int", "int8", "int16", "int32", "int64",
+			"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+			"float32", "float64", "complex64", "complex128", "byte", "rune":
+			return "0"
+		case "bool":
+			return "false"
+		case "string":
+			return `""`
+		case "error", "any":
+			return "nil"
+		}
+		if declaresStruct(src, t.Name) {
+			return t.Name + "{}"
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := format.Node(&buf, token.NewFileSet(), typ); err != nil {
 		return "nil"
-	default:
-		// Pointer, slice, map, interface, chan, func
-		// Use character checks instead of strings.HasPrefix
-		if len(typeName) > 0 && typeName[0] == '*' {
-			return "nil" // Pointer
+	}
+	return "*new(" + buf.String() + ")"
+}
+
+// declaresStruct reports whether src contains `type name struct`.
+func declaresStruct(src []byte, name string) bool {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(src))
+
+	var s scanner.Scanner
+	s.Init(file, src, nil, 0)
+
+	named := false // the previous token is the name of a type declaration
+	for {
+		_, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return false
 		}
-		if len(typeName) >= 2 && typeName[:2] == "[]" {
-			return "nil" // Slice
+		if named && tok == token.STRUCT {
+			return true
 		}
-		if len(typeName) >= 4 && typeName[:4] == "map[" {
-			return "nil" // Map
-		}
-		if len(typeName) >= 4 && typeName[:4] == "chan" {
-			return "nil" // Channel
-		}
-		if len(typeName) >= 4 && typeName[:4] == "func" {
-			return "nil" // Function
-		}
-		// Named types from standard library that are nil-able
-		// Check for "." in type name (e.g., "http.Client")
-		for i := 0; i < len(typeName); i++ {
-			if typeName[i] == '.' {
-				return "nil" // package.Type - assume nil
-			}
-		}
-		// Struct or named type - use zero value literal
-		return typeName + "{}"
+		named = tok == token.IDENT && lit == name
 	}
 }
