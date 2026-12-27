@@ -44,6 +44,11 @@ func untypedToTypedName(kind types.BasicKind) string {
 // fails to fully populate package scopes.
 var sourceImportCache = make(map[string]*types.Package)
 
+// FastImport loads a package from the export data in Go's build cache. It is used
+// instead of the source importer, which takes minutes on large dependency graphs.
+// Set by pkg/codegen, which this package can't import without a cycle.
+var FastImport func(fset *token.FileSet, pkgPath string) (*types.Package, error)
+
 // LambdaTypeInferrer rewrites function literal parameter and return types
 // based on the expected function type from call context.
 //
@@ -1010,6 +1015,18 @@ func (inf *LambdaTypeInferrer) resolveExternalFunctionViaSourceImporter(pkgPath,
 	if pkg, ok := sourceImportCache[pkgPath]; ok {
 		if pkg == nil {
 			return nil // Previous import failed
+		}
+		return pkg.Scope().Lookup(funcName)
+	}
+
+	if FastImport != nil {
+		pkg, err := FastImport(inf.fset, pkgPath)
+		if err != nil {
+			pkg = nil
+		}
+		sourceImportCache[pkgPath] = pkg
+		if pkg == nil {
+			return nil
 		}
 		return pkg.Scope().Lookup(funcName)
 	}

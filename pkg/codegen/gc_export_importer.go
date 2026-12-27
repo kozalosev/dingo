@@ -100,8 +100,11 @@ func NewGCExportImporter(fset *token.FileSet, workingDir string, patterns ...str
 		}, nil
 	}
 
-	// Build the go list command
-	args := []string{"list", "-export", "-deps", "-json"}
+	// Build the go list command.
+	// -e: a package that can't be loaded must not fail the whole command. Packages
+	// with only .dingo files have no Go files yet, and falling back to the source
+	// importer because of them makes transpilation take minutes.
+	args := []string{"list", "-e", "-export", "-deps", "-json"}
 	args = append(args, patterns...)
 
 	cmd := exec.Command("go", args...)
