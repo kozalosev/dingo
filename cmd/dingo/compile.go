@@ -61,6 +61,9 @@ type CompileOptions struct {
 	// GoArgs are all arguments to pass to go build (flags + sources)
 	GoArgs []string
 
+	// ProgramArgs are the arguments after --, for the program started by run
+	ProgramArgs []string
+
 	// OutputPath is the binary output path (-o flag value)
 	OutputPath string
 }
@@ -144,6 +147,10 @@ func runGoCommand(args []string, goCmd string) error {
 	opts, err := parseCompileArgs(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return errAlreadyPrinted
+	}
+	if goCmd != "run" && len(opts.ProgramArgs) > 0 {
+		fmt.Fprintf(os.Stderr, "Error: arguments after -- are only supported by dingo run\n")
 		return errAlreadyPrinted
 	}
 
@@ -686,6 +693,7 @@ func invokeGoToolFromShadow(opts *CompileOptions, result *shadow.BuildResult, go
 
 	args = append(args, goFlags...)
 	args = append(args, targets...)
+	args = append(args, opts.ProgramArgs...)
 
 	// Verbose: print the command
 	if opts.Verbose {
@@ -778,6 +786,11 @@ func parseCompileArgs(args []string) (*CompileOptions, error) {
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+
+		if arg == "--" {
+			opts.ProgramArgs = args[i+1:]
+			break
+		}
 
 		// Dingo-specific: --verbose (only long form to avoid -v collision with go build)
 		if arg == "--verbose" {
@@ -1303,6 +1316,7 @@ func invokeGoToolWithOutput(opts *CompileOptions, generatedGoFiles []string, goC
 	if len(opts.PackagePaths) == 0 && len(generatedGoFiles) > 0 {
 		args = append(args, generatedGoFiles...)
 	}
+	args = append(args, opts.ProgramArgs...)
 
 	// Verbose: print the command (only if showVerbose and opts.Verbose)
 	if showVerbose && opts.Verbose {
