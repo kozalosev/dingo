@@ -83,8 +83,8 @@ func (ra *ReturnAnalyzer) AnalyzeReturnType(fn *ast.FuncDecl) *ReturnTypeInfo {
 
 			// Get go/types information if checker available
 			if ra.checker != nil {
-				info.TType = ra.checker.TypeOf(indexList.Indices[0])
-				info.EType = ra.checker.TypeOf(indexList.Indices[1])
+				info.TType = ra.checker.TypeOfTypeExpr(fn.Body.Pos(), indexList.Indices[0])
+				info.EType = ra.checker.TypeOfTypeExpr(fn.Body.Pos(), indexList.Indices[1])
 			}
 
 			return info
