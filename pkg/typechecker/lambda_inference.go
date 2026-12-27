@@ -952,6 +952,12 @@ func (inf *LambdaTypeInferrer) getPackageAlias(pkg *types.Package) string {
 		}
 	}
 
+	// Types of the current package need no qualifier. The checker uses the package
+	// name as its path.
+	if pkgPath == inf.file.Name.Name {
+		return ""
+	}
+
 	// Not imported (shouldn't happen if go/types succeeded)
 	// Fall back to package name
 	return pkg.Name()
