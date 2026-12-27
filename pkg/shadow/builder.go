@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -41,8 +42,6 @@ type Builder struct {
 	// OnProgress is called during transpilation to report progress
 	OnProgress ProgressCallback
 
-	// generatedFiles tracks files we've transpiled (to avoid copying them as pure Go)
-	generatedFiles map[string]bool
 
 	// TypeCache provides pre-loaded type information for multi-file builds.
 	// When DINGO_FULL_TYPE_RESOLUTION=1, this cache is populated before
@@ -60,7 +59,6 @@ func NewBuilder(workspaceRoot, shadowDir string, cfg *config.Config) *Builder {
 		WorkspaceRoot:  workspaceRoot,
 		ShadowDir:      filepath.Join(workspaceRoot, shadowDir),
 		Config:         cfg,
-		generatedFiles: make(map[string]bool),
 	}
 }
 
@@ -112,16 +110,30 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 	}
 	_ = dingoFiles // dingoFiles is used by caller for go build path, not for transpilation
 
+	goFiles, err := b.findPureGoFiles()
+	if err != nil {
+		return nil, fmt.Errorf("failed to find .go files: %w", err)
+	}
+	previous := b.readManifest()
+	current, err := b.newManifest(append(append([]string{}, targetDingoFiles...), goFiles...))
+	if err != nil {
+		return nil, err
+	}
+	outdated := b.outdatedPackages(previous, current)
+	if len(outdated) > 0 {
+		if err := b.writeManifest(interimManifest(previous, current, outdated)); err != nil {
+			return nil, fmt.Errorf("failed to write the build manifest: %w", err)
+		}
+	}
+
 	// 4. Filter to only files that need transpilation (incremental build)
 	var filesToTranspile []string
 	for _, dingoFile := range targetDingoFiles {
-		if b.needsTranspile(dingoFile) {
+		if outdated[path.Dir(b.relSlash(dingoFile))] || !b.isTranspiled(dingoFile) {
 			filesToTranspile = append(filesToTranspile, dingoFile)
 		} else {
-			// Track as generated even if skipped (for pure Go copy logic)
 			relPath, _ := filepath.Rel(b.WorkspaceRoot, dingoFile)
 			goRelPath := strings.TrimSuffix(relPath, ".dingo") + ".go"
-			b.generatedFiles[goRelPath] = true
 			// Add to result (existing file)
 			goFile := filepath.Join(b.ShadowDir, goRelPath)
 			result.GeneratedFiles = append(result.GeneratedFiles, goFile)
@@ -172,15 +184,10 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 		}
 		result.GeneratedFiles = append(result.GeneratedFiles, goFile)
 		result.TranspiledCount++
-
-		// Track generated file to avoid copying it as pure Go
-		relPath, _ := filepath.Rel(b.WorkspaceRoot, dingoFile)
-		goRelPath := strings.TrimSuffix(relPath, ".dingo") + ".go"
-		b.generatedFiles[goRelPath] = true
 	}
 
 	// 6. Copy pure .go files to shadow
-	copiedGo, err := b.copyPureGoFiles()
+	copiedGo, err := b.copyPureGoFiles(goFiles)
 	if err != nil {
 		return nil, fmt.Errorf("failed to copy Go files: %w", err)
 	}
@@ -191,34 +198,32 @@ func (b *Builder) Build(dingoFiles []string) (*BuildResult, error) {
 		return nil, fmt.Errorf("failed to handle vendor directory: %w", err)
 	}
 
+	// 8. Remove files left from the previous build
+	for _, file := range result.GeneratedFiles {
+		rel, err := filepath.Rel(b.ShadowDir, file)
+		if err != nil {
+			return nil, err
+		}
+		current.Outputs = append(current.Outputs, filepath.ToSlash(rel))
+	}
+	for _, file := range copiedGo {
+		current.Outputs = append(current.Outputs, filepath.ToSlash(file))
+	}
+	if err := b.removeStale(previous, current); err != nil {
+		return nil, fmt.Errorf("failed to remove stale files: %w", err)
+	}
+	if err := b.writeManifest(current); err != nil {
+		return nil, fmt.Errorf("failed to write the build manifest: %w", err)
+	}
+
 	return result, nil
 }
 
-// needsTranspile checks if a .dingo file needs to be transpiled.
-// Returns true if the .go file doesn't exist or is older than the .dingo file.
-func (b *Builder) needsTranspile(dingoFile string) bool {
-	// Calculate the output .go file path
-	relPath, err := filepath.Rel(b.WorkspaceRoot, dingoFile)
-	if err != nil {
-		return true // Can't determine, transpile to be safe
-	}
-	goRelPath := strings.TrimSuffix(relPath, ".dingo") + ".go"
-	goFile := filepath.Join(b.ShadowDir, goRelPath)
-
-	// Check if .go file exists
-	goInfo, err := os.Stat(goFile)
-	if err != nil {
-		return true // .go doesn't exist, needs transpile
-	}
-
-	// Check if .dingo is newer than .go
-	dingoInfo, err := os.Stat(dingoFile)
-	if err != nil {
-		return true // Can't stat .dingo, transpile to be safe
-	}
-
-	// Transpile if .dingo is newer than .go
-	return dingoInfo.ModTime().After(goInfo.ModTime())
+// isTranspiled reports whether the shadow directory has the .go file of a .dingo file.
+func (b *Builder) isTranspiled(dingoFile string) bool {
+	goFile := strings.TrimSuffix(filepath.FromSlash(b.relSlash(dingoFile)), ".dingo") + ".go"
+	_, err := os.Stat(filepath.Join(b.ShadowDir, goFile))
+	return err == nil
 }
 
 // findAllDingoFiles discovers all .dingo files in the workspace
@@ -452,9 +457,9 @@ func (b *Builder) transpileFile(dingoFile string) (string, error) {
 	return goFile, nil
 }
 
-// copyPureGoFiles copies non-generated .go files to the shadow directory
-func (b *Builder) copyPureGoFiles() ([]string, error) {
-	var copied []string
+// findPureGoFiles discovers .go files that aren't generated from .dingo files
+func (b *Builder) findPureGoFiles() ([]string, error) {
+	var files []string
 
 	err := filepath.Walk(b.WorkspaceRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -482,17 +487,6 @@ func (b *Builder) copyPureGoFiles() ([]string, error) {
 			return nil
 		}
 
-		// Get relative path
-		relPath, err := filepath.Rel(b.WorkspaceRoot, path)
-		if err != nil {
-			return nil // Skip on error
-		}
-
-		// Skip if this is a generated file (has corresponding .dingo)
-		if b.generatedFiles[relPath] {
-			return nil
-		}
-
 		// Check if there's a corresponding .dingo file
 		dingoPath := strings.TrimSuffix(path, ".go") + ".dingo"
 		if _, err := os.Stat(dingoPath); err == nil {
@@ -505,21 +499,32 @@ func (b *Builder) copyPureGoFiles() ([]string, error) {
 			return nil
 		}
 
-		// Copy the file to shadow
-		dstPath := filepath.Join(b.ShadowDir, relPath)
-		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
-			return err
-		}
-
-		if err := copyFile(path, dstPath); err != nil {
-			return err
-		}
-
-		copied = append(copied, relPath)
+		files = append(files, path)
 		return nil
 	})
 
-	return copied, err
+	return files, err
+}
+
+// copyPureGoFiles copies .go files of the workspace to the shadow directory and returns
+// their relative paths
+func (b *Builder) copyPureGoFiles(files []string) ([]string, error) {
+	var copied []string
+	for _, file := range files {
+		relPath, err := filepath.Rel(b.WorkspaceRoot, file)
+		if err != nil {
+			return nil, err
+		}
+		dstPath := filepath.Join(b.ShadowDir, relPath)
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+			return nil, err
+		}
+		if err := copyFile(file, dstPath); err != nil {
+			return nil, err
+		}
+		copied = append(copied, relPath)
+	}
+	return copied, nil
 }
 
 // handleVendor creates a symlink to vendor directory if it exists
