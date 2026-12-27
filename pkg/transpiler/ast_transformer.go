@@ -240,6 +240,10 @@ func transformASTExpressions(src []byte, enumRegistry map[string]string, fullEnu
 			continue
 		}
 
+		if loc.Context == ast.ContextAssignment && loc.VarName == "" {
+			loc.Context = ast.ContextArgument // see ast.ExprLocation.VarName
+		}
+
 		// Extract expression source from original src, not result.
 		// loc.Start/End are offsets into the original src, and result changes after each splice.
 		exprSrc := src[loc.Start:loc.End]
