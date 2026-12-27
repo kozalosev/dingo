@@ -147,29 +147,25 @@ func GoPathToDingoPath(goPath string, cfg *config.Config) (string, error) {
 		}
 	}
 
-	// Fallback: use standard workspace root detection
-	dir := filepath.Dir(absPath)
-	workspaceRoot, err := detectWorkspaceRoot(dir)
-	if err != nil {
-		// Try parent directories in case we're deep in build/
-		for {
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				return "", fmt.Errorf("could not find workspace root")
-			}
-			dir = parent
-			workspaceRoot, err = detectWorkspaceRoot(dir)
-			if err == nil {
-				break
-			}
+	// Without dingo.toml, look for a workspace whose build directory has the file. The
+	// nearest workspace marker isn't enough: the build directory has its own go.mod.
+	workspaceRoot, relFromBuild := "", ""
+	for dir := filepath.Dir(absPath); ; {
+		root, err := detectWorkspaceRoot(dir)
+		if err != nil {
+			break
+		}
+		rel, err := filepath.Rel(filepath.Join(root, outDir), absPath)
+		if err == nil && filepath.IsLocal(rel) {
+			workspaceRoot, relFromBuild = root, rel
+			break
+		}
+		if dir = filepath.Dir(root); dir == root {
+			break
 		}
 	}
 
-	buildDir := filepath.Join(workspaceRoot, outDir)
-
-	// Check if the Go path is under the build directory
-	relFromBuild, err := filepath.Rel(buildDir, absPath)
-	if err != nil || strings.HasPrefix(relFromBuild, "..") {
+	if workspaceRoot == "" {
 		// Go file is not in build directory - might be legacy layout
 		// Fall back to simple suffix replacement
 		if strings.HasSuffix(goPath, ".go") {
