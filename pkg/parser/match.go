@@ -2,6 +2,7 @@ package parser
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/MadAppGang/dingo/pkg/ast"
 	"github.com/MadAppGang/dingo/pkg/tokenizer"
@@ -493,7 +494,7 @@ func (p *PrattParser) parseGuard() ast.Expr {
 	// For now, collect raw tokens until we hit '=>'
 	// A full implementation would parse this as a proper expression
 	startPos := p.curToken.Pos
-	var text string
+	startByte := p.curToken.BytePos()
 
 	depth := 0
 	for !p.curTokenIs(tokenizer.EOF) {
@@ -509,14 +510,6 @@ func (p *PrattParser) parseGuard() ast.Expr {
 			depth--
 		}
 
-		// Skip newlines
-		if !p.curTokenIs(tokenizer.NEWLINE) {
-			if text != "" {
-				text += " "
-			}
-			text += p.curToken.Lit
-		}
-
 		p.nextToken()
 	}
 
@@ -528,7 +521,7 @@ func (p *PrattParser) parseGuard() ast.Expr {
 	return &ast.RawExpr{
 		StartPos: startPos,
 		EndPos:   p.curToken.Pos,
-		Text:     text,
+		Text:     strings.TrimSpace(p.sourceBetween(startByte, p.curToken.BytePos())),
 	}
 }
 
@@ -632,12 +625,12 @@ func (p *PrattParser) parseBlockBody() (ast.Expr, bool) {
 	// For now, we'll create a RawExpr that captures the entire block
 	// A full implementation would parse the block's statements
 	startPos := p.curToken.Pos
+	startByte := p.curToken.ByteEnd()
 
 	depth := 1
 	p.nextToken() // consume '{'
 
-	// Collect tokens until we find matching '}'
-	var text string
+	// Skip tokens until we find matching '}'
 	for depth > 0 && !p.curTokenIs(tokenizer.EOF) {
 		if p.curTokenIs(tokenizer.LBRACE) {
 			depth++
@@ -648,14 +641,6 @@ func (p *PrattParser) parseBlockBody() (ast.Expr, bool) {
 			}
 		}
 
-		if p.curTokenIs(tokenizer.NEWLINE) {
-			text += "\n"
-		} else {
-			if text != "" {
-				text += " "
-			}
-			text += p.curToken.Lit
-		}
 		p.nextToken()
 	}
 
@@ -664,8 +649,19 @@ func (p *PrattParser) parseBlockBody() (ast.Expr, bool) {
 	return &ast.RawExpr{
 		StartPos: startPos,
 		EndPos:   endPos,
-		Text:     "{" + text + "}",
+		Text:     "{" + p.sourceBetween(startByte, p.curToken.BytePos()) + "}",
 	}, true
+}
+
+// sourceBetween returns the original source text of a byte range. Statements
+// must be copied from the source: the tokenizer splits operators it doesn't
+// know (++, +=, %, <<), so joining the tokens back would change the code.
+func (p *PrattParser) sourceBetween(start, end int) string {
+	src := p.source()
+	if start < 0 || start > end || end > len(src) {
+		return ""
+	}
+	return string(src[start:end])
 }
 
 // Helper functions
