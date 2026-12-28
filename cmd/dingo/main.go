@@ -52,6 +52,7 @@ and other quality-of-life features while maintaining 100% Go ecosystem compatibi
 
 	rootCmd.AddCommand(goBuildCmd())    // dingo build - transpile + go build
 	rootCmd.AddCommand(goRunCmd())      // dingo run - transpile + go run
+	rootCmd.AddCommand(goTestCmd())     // dingo test - transpile + go test
 	rootCmd.AddCommand(watchCmd())      // dingo watch - watch + rebuild + restart
 	rootCmd.AddCommand(goCmd())         // dingo go - transpile only
 	rootCmd.AddCommand(lintCmd())       // dingo lint - run linter
