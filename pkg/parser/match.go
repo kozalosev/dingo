@@ -255,7 +255,8 @@ func (p *PrattParser) parsePatternAlternatives() ([]ast.Pattern, bool) {
 // parsePattern parses a pattern (recursive for nested patterns)
 // Grammar:
 //
-//	pattern := '_' | literal | identifier | constructor | tuple
+//	pattern := '_' | literal | constant | identifier | constructor | tuple
+//	constant := IDENT '.' IDENT
 //	constructor := IDENT '(' pattern (',' pattern)* ')'
 //	tuple := '(' pattern (',' pattern)* ')'
 func (p *PrattParser) parsePattern() ast.Pattern {
@@ -270,6 +271,26 @@ func (p *PrattParser) parsePattern() ast.Pattern {
 			ValuePos: tok.Pos,
 			Value:    tok.Lit,
 			Kind:     literalKindFromToken(tok.Kind),
+		}
+
+	case tokenizer.CHAR:
+		return &ast.LiteralPattern{
+			ValuePos: tok.Pos,
+			Value:    tok.Lit,
+			Kind:     ast.CharLiteral,
+		}
+
+	case tokenizer.MINUS:
+		// Negative number: -1
+		if !p.peekTokenIs(tokenizer.INT) && !p.peekTokenIs(tokenizer.FLOAT) {
+			p.expectPeek(tokenizer.INT) // report the error
+			return nil
+		}
+		p.nextToken()
+		return &ast.LiteralPattern{
+			ValuePos: tok.Pos,
+			Value:    "-" + p.curToken.Lit,
+			Kind:     literalKindFromToken(p.curToken.Kind),
 		}
 
 	case tokenizer.TRUE:
@@ -289,6 +310,19 @@ func (p *PrattParser) parsePattern() ast.Pattern {
 	case tokenizer.IDENT:
 		// Could be: variable, constructor (with parens/braces), or enum variant
 		ident := tok
+
+		// Constant of another package: http.StatusOK
+		if p.peekTokenIs(tokenizer.DOT) {
+			p.nextToken()
+			if !p.expectPeek(tokenizer.IDENT) {
+				return nil
+			}
+			return &ast.LiteralPattern{
+				ValuePos: ident.Pos,
+				Value:    ident.Lit + "." + p.curToken.Lit,
+				Kind:     ast.ConstLiteral,
+			}
+		}
 
 		// Check for constructor pattern: Ident(...) or Ident{...}
 		if p.peekTokenIs(tokenizer.LPAREN) {

@@ -217,7 +217,7 @@ func (p *WildcardPattern) GetBindings() []Binding {
 	return nil
 }
 
-// LiteralPattern represents: 1, "hello", true, 3.14
+// LiteralPattern represents: 1, "hello", true, 3.14, 'a', http.StatusOK
 type LiteralPattern struct {
 	ValuePos token.Pos
 	Value    string
@@ -231,6 +231,8 @@ const (
 	FloatLiteral
 	StringLiteral
 	BoolLiteral
+	CharLiteral
+	ConstLiteral // qualified constant: http.StatusOK
 )
 
 func (p *LiteralPattern) PatternNode() {}
