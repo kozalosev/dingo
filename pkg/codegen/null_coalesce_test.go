@@ -27,13 +27,13 @@ func TestNullCoalesceGenerator_Simple(t *testing.T) {
 	output := string(result.Output)
 
 	// Verify structure
-	if !strings.Contains(output, "func() interface{} {") {
+	if !strings.Contains(output, "func() __dingoInferred__ {") {
 		t.Error("Expected IIFE wrapper")
 	}
-	if !strings.Contains(output, "if config != nil {") {
+	if !strings.Contains(output, "if v := config; __dingoHasValue__(v) {") {
 		t.Error("Expected nil check for left operand")
 	}
-	if !strings.Contains(output, "return config") {
+	if !strings.Contains(output, "return __dingoValueOf__(v, defaultConfig)") {
 		t.Error("Expected return of left operand")
 	}
 	if !strings.Contains(output, "return defaultConfig") {
@@ -66,10 +66,10 @@ func TestNullCoalesceGenerator_Simple_MultipleVariables(t *testing.T) {
 	output := string(result.Output)
 
 	// Should have IIFE structure
-	if !strings.Contains(output, "if x != nil") {
+	if !strings.Contains(output, "if v := x; __dingoHasValue__(v)") {
 		t.Error("Expected nil check for 'x'")
 	}
-	if !strings.Contains(output, "return x") {
+	if !strings.Contains(output, "return __dingoValueOf__(v, y)") {
 		t.Error("Expected return of 'x'")
 	}
 	if !strings.Contains(output, "return y") {
@@ -95,10 +95,10 @@ func TestNullCoalesceGenerator_ComplexExpressions(t *testing.T) {
 	output := string(result.Output)
 
 	// Verify complex left expression
-	if !strings.Contains(output, "obj.field != nil") {
+	if !strings.Contains(output, "v := obj.field; __dingoHasValue__(v)") {
 		t.Error("Expected nil check for selector expression")
 	}
-	if !strings.Contains(output, "return obj.field") {
+	if !strings.Contains(output, "return __dingoValueOf__(v, getDefault())") {
 		t.Error("Expected return of selector expression")
 	}
 
@@ -137,31 +137,10 @@ func TestNullCoalesceGenerator_ShortCircuit(t *testing.T) {
 
 	// Verify structure ensures right side is only evaluated when left is nil
 	// This is indicated by the if/return structure
-	lines := strings.Split(output, "\n")
-
-	// Find the if statement line
-	var ifLineIdx int
-	for i, line := range lines {
-		if strings.Contains(line, "if cached != nil") {
-			ifLineIdx = i
-			break
-		}
-	}
-
-	if ifLineIdx == 0 {
-		t.Fatal("Could not find if statement")
-	}
-
-	// The return statement for right operand should come after the if block
-	var rightReturnIdx int
-	for i := ifLineIdx; i < len(lines); i++ {
-		if strings.Contains(lines[i], "return expensive()") {
-			rightReturnIdx = i
-			break
-		}
-	}
-
-	if rightReturnIdx <= ifLineIdx {
-		t.Error("Right operand return should be outside/after the if block for short-circuit evaluation")
+	block := strings.Index(output, "if v := cached; ")
+	blockEnd := strings.Index(output, "}")
+	right := strings.Index(output, "return expensive()")
+	if block < 0 || right < blockEnd {
+		t.Errorf("the right operand must be evaluated after the if block, got:\n%s", output)
 	}
 }

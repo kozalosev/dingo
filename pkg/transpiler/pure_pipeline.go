@@ -398,6 +398,27 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 	// Step 3.6: Inject dgo import if Result/Option types are detected
 	InjectDgoImport(fset, goFile)
 
+	// Step 3.7: Replace the type placeholders of ?? and ternaries
+	resolvePlaceholders := func(final bool) (changed bool) {
+		if !typechecker.HasPlaceholders(goFile) {
+			return false
+		}
+		const maxPasses = 20 // each pass resolves at least one level of nesting
+		for pass := 0; pass < maxPasses; pass++ {
+			if typeChecker, typeErr = checkTypes(); typeErr != nil || typeChecker == nil {
+				break
+			}
+			if !typechecker.ResolvePlaceholders(fset, goFile, typeChecker, final) {
+				break
+			}
+			changed = true
+		}
+		return changed
+	}
+	stageStart = time.Now()
+	resolvePlaceholders(!opts.InferTypes)
+	logTiming("Step 3.7: Type placeholders", stageStart)
+
 	// Step 4: Run type inference to replace interface{} with actual types
 	stageStart = time.Now()
 	var checker *typechecker.Checker
@@ -429,6 +450,8 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 			for pass := 0; pass < maxPasses; pass++ {
 				lambdaInferrer := typechecker.NewLambdaTypeInferrer(fset, goFile, checker.Info())
 				changed := lambdaInferrer.Infer()
+				// Placeholders can depend on lambda parameters and vice versa
+				changed = resolvePlaceholders(false) || changed
 				lastInferrer = lambdaInferrer
 				if !changed {
 					break // No more changes, stop iterating
@@ -441,6 +464,11 @@ func PureASTTranspileWithMappingsOpts(source []byte, filename string, opts Trans
 				checker, err = checkTypes()
 				if err != nil {
 					break // Type checker failed, stop
+				}
+			}
+			if resolvePlaceholders(true) {
+				if finalChecker, err := checkTypes(); err == nil {
+					checker = finalChecker
 				}
 			}
 			logTiming("Step 4.1: Lambda type inference (multi-pass)", stageStart)

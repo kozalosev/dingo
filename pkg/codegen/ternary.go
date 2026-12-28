@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/MadAppGang/dingo/pkg/ast"
+	"github.com/MadAppGang/dingo/pkg/typechecker"
 )
 
 // TernaryCodeGen generates Go code from Dingo ternary expressions.
@@ -120,7 +121,7 @@ func (g *TernaryCodeGen) generateReturnContext() ast.CodeGenResult {
 	if nestedTernary, ok := g.expr.False.(*ast.TernaryExpr); ok {
 		// Recursively generate with return context
 		nestedGen := &TernaryCodeGen{
-			BaseGenerator: g.BaseGenerator,
+			BaseGenerator: NewBaseGenerator(),
 			expr:          nestedTernary,
 			Context:       g.Context, // Propagate return context
 		}
@@ -174,8 +175,7 @@ func (g *TernaryCodeGen) generateAssignmentContext() ast.CodeGenResult {
 		if g.Context.VarType != "" {
 			stmt = append(stmt, []byte(g.Context.VarType)...)
 		} else {
-			// Fallback to any if type unknown (Go 1.18+)
-			stmt = append(stmt, []byte("any")...)
+			stmt = append(stmt, typechecker.InferredType...)
 		}
 		stmt = append(stmt, []byte("\n")...)
 	}
@@ -230,10 +230,12 @@ func (g *TernaryCodeGen) generateIIFE() ast.CodeGenResult {
 	// func()
 	g.Write("func()")
 
-	// Return type (if specified)
+	// Return type
+	g.WriteByte(' ')
 	if g.expr.ResultType != "" {
-		g.WriteByte(' ')
 		g.Write(g.expr.ResultType)
+	} else {
+		g.Write(typechecker.InferredType)
 	}
 
 	// IIFE body
@@ -316,7 +318,7 @@ func (g *TernaryCodeGen) writeExpr(expr ast.Expr, fallback string) {
 			}
 			// Recursively generate IIFE for nested ternary
 			nestedGen := &TernaryCodeGen{
-				BaseGenerator: g.BaseGenerator,
+				BaseGenerator: NewBaseGenerator(),
 				expr:          e,
 			}
 			result := nestedGen.generateIIFE()
@@ -350,7 +352,7 @@ func (g *TernaryCodeGen) exprToBytes(expr ast.Expr, fallback string) []byte {
 			}
 			// Recursively generate IIFE for nested ternary
 			nestedGen := &TernaryCodeGen{
-				BaseGenerator: g.BaseGenerator,
+				BaseGenerator: NewBaseGenerator(),
 				expr:          e,
 			}
 			result := nestedGen.generateIIFE()

@@ -3,8 +3,12 @@ package codegen
 import (
 	"bytes"
 	"fmt"
+	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/MadAppGang/dingo/pkg/ast"
+	"github.com/MadAppGang/dingo/pkg/typechecker"
 )
 
 // NullCoalesceGenerator generates Go code for null coalescing expressions.
@@ -20,7 +24,10 @@ import (
 //
 // Without context (IIFE fallback):
 //
-//	a ?? b → func() TYPE { if a != nil { return a } return b }()
+//	a ?? b → func() TYPE { if v := a; v != nil { return *v } return b }()
+//
+// Types are unknown here, so the result type, the check and the access to the value
+// are placeholders that typechecker.ResolvePlaceholders replaces.
 type NullCoalesceGenerator struct {
 	*BaseGenerator
 	expr    *ast.NullCoalesceExpr
@@ -162,6 +169,13 @@ func (g *NullCoalesceGenerator) collectSafeNavCallChain(expr *ast.SafeNavCallExp
 // With context, generates human-like if/else statements.
 // Without context, generates IIFE for expression compatibility.
 func (g *NullCoalesceGenerator) generateCombinedSafeNavCoalesce(chain []safeNavSegment, baseReceiver string) ast.CodeGenResult {
+	// The conditions of human-like code would call methods several times
+	for _, seg := range chain {
+		if seg.isMethod {
+			return g.generateIIFE(chain, baseReceiver)
+		}
+	}
+
 	// If we have return context, generate human-like code
 	if g.Context != nil && g.Context.Context == ast.ContextReturn {
 		return g.generateHumanLikeReturn(chain, baseReceiver)
@@ -229,15 +243,8 @@ func (g *NullCoalesceGenerator) generateHumanLikeReturn(chain []safeNavSegment, 
 		valuePath += ")"
 	}
 
-	// For single-segment chains with pointer fields, add extra nil check and dereference
-	var returnStmt string
-	if len(chain) == 1 {
-		// Single segment like config?.Host where Host is likely *string
-		nilChecks += " && " + valuePath + " != nil"
-		returnStmt = "*" + valuePath
-	} else {
-		returnStmt = valuePath
-	}
+	nilChecks += " && " + hasField(valuePath)
+	returnStmt := valueOf(valuePath, defaultValue)
 
 	// Generate the statement-level code
 	var output bytes.Buffer
@@ -272,7 +279,7 @@ func (g *NullCoalesceGenerator) generateHumanLikeReturn(chain []safeNavSegment, 
 func (g *NullCoalesceGenerator) generateHumanLikeAssignment(chain []safeNavSegment, baseReceiver string) ast.CodeGenResult {
 	defaultValue := g.dingoExprToString(g.expr.Right)
 	varName := g.Context.VarName
-	returnType := g.inferType(nil, g.expr.Right)
+	returnType := typechecker.InferredType
 
 	// Build the nil check condition
 	var nilChecks string
@@ -315,14 +322,8 @@ func (g *NullCoalesceGenerator) generateHumanLikeAssignment(chain []safeNavSegme
 		valuePath += ")"
 	}
 
-	// For single-segment chains with pointer fields
-	var valueExpr string
-	if len(chain) == 1 {
-		nilChecks += " && " + valuePath + " != nil"
-		valueExpr = "*" + valuePath
-	} else {
-		valueExpr = valuePath
-	}
+	nilChecks += " && " + hasField(valuePath)
+	valueExpr := valueOf(valuePath, defaultValue)
 
 	// Generate the statement-level code
 	var output bytes.Buffer
@@ -362,7 +363,7 @@ func (g *NullCoalesceGenerator) generateIIFE(chain []safeNavSegment, baseReceive
 
 // generateIIFEContent writes the IIFE code to the buffer.
 func (g *NullCoalesceGenerator) generateIIFEContent(chain []safeNavSegment, baseReceiver, defaultValue string) {
-	returnType := g.inferType(nil, g.expr.Right)
+	returnType := typechecker.InferredType
 
 	g.Write("func() ")
 	g.Write(returnType)
@@ -423,59 +424,44 @@ func (g *NullCoalesceGenerator) generateIIFEContent(chain []safeNavSegment, base
 		finalAccessor += ")"
 	}
 
-	if len(chain) == 1 {
-		g.Write("v := ")
-		g.Write(finalAccessor)
-		g.Write("; if v == nil { return ")
-		g.Write(defaultValue)
-		g.Write(" }; return *v }()")
-	} else {
-		g.Write("return ")
-		g.Write(finalAccessor)
-		g.Write(" }()")
-	}
+	g.writeValueOrDefault(finalAccessor, defaultValue, hasField)
+	g.Write(" }()")
 }
 
 // generateStandard generates a standard null coalesce IIFE.
 // Handles pointer-to-value coalescing: *string ?? "default" → string
 func (g *NullCoalesceGenerator) generateStandard() ast.CodeGenResult {
-	// Infer return type from operands (use right side type for pointer ?? value case)
-	returnType := g.inferType(g.expr.Left, g.expr.Right)
-
-	// Check if right is a literal value (needs dereference when left is pointer)
-	needsDeref := g.needsDereference()
-
-	// Generate left expression
-	leftSrc := g.dingoExprToString(g.expr.Left)
-
-	// Generate IIFE wrapper: func() TYPE {
 	g.Write("func() ")
-	g.Write(returnType)
-	g.Write(" {\n")
-	g.Write("\tif ")
-
-	// Generate left expression for nil check
-	g.Write(leftSrc)
-
-	// nil check
-	g.Write(" != nil {\n")
-	g.Write("\t\treturn ")
-
-	// Return left expression (with dereference if pointer ?? value)
-	if needsDeref {
-		g.Write("*")
-	}
-	g.Write(leftSrc)
-	g.Write("\n\t}\n")
-
-	// Return right expression (default value)
-	g.Write("\treturn ")
-	rightSrc := g.dingoExprToString(g.expr.Right)
-	g.Write(rightSrc)
+	g.Write(typechecker.InferredType)
+	g.Write(" {\n\t")
+	g.writeValueOrDefault(g.dingoExprToString(g.expr.Left), g.dingoExprToString(g.expr.Right), hasValue)
 	g.Write("\n}()")
 
 	return g.Result()
 }
+
+// writeValueOrDefault writes statements that return x if it has a value or def.
+// x is evaluated once.
+func (g *NullCoalesceGenerator) writeValueOrDefault(x, def string, check func(string) string) {
+	name := "v"
+	for i := 1; usesName(def, name); i++ {
+		name = fmt.Sprintf("v%d", i) // don't shadow a variable that def uses
+	}
+	g.Write(fmt.Sprintf("if %s := %s; %s { return %s }; return %s", name, x, check(name), valueOf(name, def), def))
+}
+
+// usesName reports whether the code contains the identifier.
+func usesName(code, name string) bool {
+	return slices.Contains(strings.FieldsFunc(code, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), name)
+}
+
+func hasValue(x string) string { return typechecker.HasValue + "(" + x + ")" }
+
+func hasField(x string) string { return typechecker.HasField + "(" + x + ")" }
+
+func valueOf(x, def string) string { return typechecker.ValueOf + "(" + x + ", " + def + ")" }
 
 // dingoExprToString converts Dingo AST expression to Go source string
 func (g *NullCoalesceGenerator) dingoExprToString(expr ast.Expr) string {
@@ -510,89 +496,4 @@ func (g *NullCoalesceGenerator) dingoExprToString(expr ast.Expr) string {
 		}
 		return "/* unknown */"
 	}
-}
-
-// needsDereference checks if the left operand needs to be dereferenced.
-// This is true when right is a non-pointer literal (string, int, bool).
-// Example: setting ?? "default" where setting is *string → need to dereference
-func (g *NullCoalesceGenerator) needsDereference() bool {
-	if g.expr.Right == nil {
-		return false
-	}
-	if raw, ok := g.expr.Right.(*ast.RawExpr); ok {
-		typ := g.inferTypeFromText(raw.Text)
-		// If right is a literal (string, int, bool, float64), assume left is pointer
-		// This heuristic works because ?? is used for nil coalescing
-		// and literals can't be nil, so left must be nilable (pointer)
-		return typ == "string" || typ == "int" || typ == "bool" || typ == "float64"
-	}
-	return false
-}
-
-// inferType attempts to infer concrete type from operands
-// Tries to infer from literal values in RawExpr text
-func (g *NullCoalesceGenerator) inferType(left, right ast.Expr) string {
-	// Try to infer from right operand (default value) - usually a literal
-	if right != nil {
-		if raw, ok := right.(*ast.RawExpr); ok {
-			if typ := g.inferTypeFromText(raw.Text); typ != "" {
-				return typ
-			}
-		}
-	}
-
-	// Try to infer from left operand
-	if left != nil {
-		if raw, ok := left.(*ast.RawExpr); ok {
-			if typ := g.inferTypeFromText(raw.Text); typ != "" {
-				return typ
-			}
-		}
-	}
-
-	// Default to interface{} if type cannot be inferred
-	return "interface{}"
-}
-
-// inferTypeFromText attempts to infer type from literal text
-func (g *NullCoalesceGenerator) inferTypeFromText(text string) string {
-	if len(text) == 0 {
-		return ""
-	}
-
-	// String literal: "..." or `...`
-	if (text[0] == '"' && text[len(text)-1] == '"') ||
-		(text[0] == '`' && text[len(text)-1] == '`') {
-		return "string"
-	}
-
-	// Bool literals
-	if text == "true" || text == "false" {
-		return "bool"
-	}
-
-	// Check for numeric literals (simplified)
-	// Int: digits only
-	// Float: contains '.'
-	hasDigit := false
-	hasDot := false
-	for _, ch := range text {
-		if ch >= '0' && ch <= '9' {
-			hasDigit = true
-		} else if ch == '.' {
-			hasDot = true
-		} else if ch != '-' && ch != '+' {
-			// Not a numeric literal
-			return ""
-		}
-	}
-
-	if hasDigit {
-		if hasDot {
-			return "float64"
-		}
-		return "int"
-	}
-
-	return ""
 }
