@@ -196,6 +196,26 @@ func (c *Checker) TypeOf(expr ast.Expr) types.Type {
 	return nil
 }
 
+// TypeOfTypeExpr returns the type that a type expression denotes at a position,
+// or nil if unknown. Unlike TypeOf it works for the arguments of a generic type
+// that couldn't be resolved: go/types doesn't look at them then.
+func (c *Checker) TypeOfTypeExpr(pos token.Pos, expr ast.Expr) types.Type {
+	if t := c.TypeOf(expr); t != nil {
+		return t
+	}
+	if c.pkg == nil {
+		return nil
+	}
+	info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+	if err := types.CheckExpr(c.fset, c.pkg, pos, expr, info); err != nil {
+		return nil
+	}
+	if tv, ok := info.Types[expr]; ok && tv.IsType() {
+		return tv.Type
+	}
+	return nil
+}
+
 // ObjectOf returns the object that an identifier refers to, or nil if unknown.
 func (c *Checker) ObjectOf(id *ast.Ident) types.Object {
 	if obj := c.info.Defs[id]; obj != nil {
