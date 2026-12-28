@@ -48,7 +48,7 @@ func TestInferReturnTypes(t *testing.T) {
 			name:    "struct return",
 			src:     "func config() (Config, error) { cfg := load()? }",
 			exprPos: 40,
-			want:    []string{"Config{}"},
+			want:    []string{"*new(Config)"},
 		},
 		{
 			name:    "named returns",
@@ -92,7 +92,7 @@ func TestInferReturnTypes(t *testing.T) {
 	}
 }
 
-func TestZeroValueFor(t *testing.T) {
+func TestZeroValueOf(t *testing.T) {
 	tests := []struct {
 		typeName string
 		want     string
@@ -127,16 +127,23 @@ func TestZeroValueFor(t *testing.T) {
 		{"func()", "nil"},
 		{"Config", "Config{}"},
 		{"User", "User{}"},
-		{"http.Request", "nil"},
-		{"os.File", "nil"},
-		{"pkg.Type", "nil"},
+		{"http.Request", "*new(http.Request)"},
+		{"time.Duration", "*new(time.Duration)"},
+		{"UserID", "*new(UserID)"},
+		{"dgo.Option[int]", "*new(dgo.Option[int])"},
+		{"[2]int", "*new([2]int)"},
+		{"struct{ a int }", "*new(struct{ a int })"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.typeName, func(t *testing.T) {
-			got := zeroValueFor(tt.typeName)
+			typ, err := parser.ParseExpr(tt.typeName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := zeroValueOf([]byte("package p\ntype UserID int64\ntype User struct{}\ntype Config struct{}\n"), typ)
 			if got != tt.want {
-				t.Errorf("zeroValueFor(%q) = %q, want %q", tt.typeName, got, tt.want)
+				t.Errorf("zeroValueOf(%q) = %q, want %q", tt.typeName, got, tt.want)
 			}
 		})
 	}
