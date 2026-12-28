@@ -143,7 +143,7 @@ func FindDingoExpressions(src []byte) ([]ExprLocation, error) {
 			// A Rust lambda has the pattern: |params| body
 			// Bitwise OR has the pattern: expr | expr (no closing pipe)
 			// We need to verify there's a closing | before any statement terminator
-			if isRustLambda(tok, allTokens) {
+			if tokenizer.LambdaPipe(allTokens, tok.SavePos()) > 0 {
 				start := current.BytePos()
 				tok.Advance() // consume opening |
 
@@ -168,46 +168,7 @@ func FindDingoExpressions(src []byte) ([]ExprLocation, error) {
 		// After TransformSource, this looks like: (params) => or (params) RetType =>
 		// Need to look for pattern: ( ... ) [optional IDENT] =>
 		if current.Kind == tokenizer.LPAREN {
-			// Save position to potentially rewind
-			savedPos := tok.Current()
-			tok.Advance() // consume (
-
-			// Try to find => pattern
-			isLambda := false
-			depth := 1
-			for depth > 0 {
-				t := tok.Current()
-				if t.Kind == tokenizer.EOF {
-					break
-				}
-				if t.Kind == tokenizer.LPAREN {
-					depth++
-				}
-				if t.Kind == tokenizer.RPAREN {
-					depth--
-					if depth == 0 {
-						// Check if next is => directly, or IDENT (return type) then =>
-						tok.Advance()
-						if tok.Current().Kind == tokenizer.ARROW {
-							isLambda = true
-						} else if tok.Current().Kind == tokenizer.IDENT {
-							// Could be return type annotation: ) RetType =>
-							tok.Advance()
-							if tok.Current().Kind == tokenizer.ARROW {
-								isLambda = true
-							}
-						}
-						break
-					}
-				}
-				tok.Advance()
-			}
-
-			// Rewind to saved position
-			tok.Reset()
-			for tok.Current().Pos < savedPos.Pos {
-				tok.Advance()
-			}
+			isLambda := tokenizer.LambdaArrow(allTokens, tok.SavePos()) > 0
 
 			if isLambda {
 				start := current.BytePos()
@@ -433,50 +394,25 @@ func findLambdaEnd(tok *tokenizer.Tokenizer, style ExprKind) (int, error) {
 	parenDepth := 0
 	bracketDepth := 0
 
-	// Skip parameters first
+	// Skip parameters and the return type
+	start := tok.SavePos() - 1
 	if style == ExprLambdaRust {
-		// Skip to closing pipe
-		for {
-			current := tok.Current()
-			if current.Kind == tokenizer.EOF {
-				return 0, fmt.Errorf("unexpected EOF in lambda params")
+		pipe := tokenizer.LambdaPipe(tok.Tokens(), start)
+		if pipe < 0 {
+			return 0, fmt.Errorf("invalid lambda params")
+		}
+		tok.RestorePos(pipe + 1)
+		if tok.Current().Kind == tokenizer.THIN_ARROW {
+			if end := tokenizer.SkipType(tok.Tokens(), pipe+2); end > 0 {
+				tok.RestorePos(end)
 			}
-			if current.Kind == tokenizer.PIPE {
-				tok.Advance()
-				break
-			}
-			tok.Advance()
 		}
 	} else if style == ExprLambdaTS {
-		// Skip to => arrow (already past opening paren)
-		parenDepth = 1
-		for parenDepth > 0 {
-			current := tok.Current()
-			if current.Kind == tokenizer.EOF {
-				return 0, fmt.Errorf("unexpected EOF in lambda params")
-			}
-			if current.Kind == tokenizer.LPAREN {
-				parenDepth++
-			}
-			if current.Kind == tokenizer.RPAREN {
-				parenDepth--
-			}
-			tok.Advance()
+		arrow := tokenizer.LambdaArrow(tok.Tokens(), start)
+		if arrow < 0 {
+			return 0, fmt.Errorf("expected => after lambda params")
 		}
-
-		// Expect => or IDENT (return type) then =>
-		// After TransformSource, pattern is: ) RetType => or just ) =>
-		current := tok.Current()
-		if current.Kind == tokenizer.IDENT {
-			// Skip optional return type annotation
-			tok.Advance()
-			current = tok.Current()
-		}
-		if current.Kind != tokenizer.ARROW {
-			return 0, fmt.Errorf("expected => after lambda params, got %s", current.Kind)
-		}
-		tok.Advance()
-		parenDepth = 0 // Reset for body parsing
+		tok.RestorePos(arrow + 1)
 	}
 
 	// Now find end of body
@@ -1290,96 +1226,6 @@ func isStatementStartKeyword(kind tokenizer.TokenKind) bool {
 	case tokenizer.LET, tokenizer.VAR, tokenizer.CONST, tokenizer.TYPE,
 		tokenizer.FUNC, tokenizer.RETURN, tokenizer.IF, tokenizer.FOR,
 		tokenizer.SWITCH, tokenizer.PACKAGE, tokenizer.IMPORT:
-		return true
-	}
-	return false
-}
-
-// isRustLambda checks if the current PIPE token starts a Rust-style lambda |params| body
-// rather than being a bitwise OR operator. It looks ahead to find a closing | before
-// any statement terminator. The tokenizer should be positioned at the opening |.
-func isRustLambda(tok *tokenizer.Tokenizer, allTokens []tokenizer.Token) bool {
-	// Find current position in allTokens
-	currentPos := tok.Current().Pos
-	startIdx := -1
-	for i, t := range allTokens {
-		if t.Pos == currentPos {
-			startIdx = i
-			break
-		}
-	}
-	if startIdx < 0 {
-		return false
-	}
-
-	// Scan forward looking for closing | before statement terminator
-	// Lambda params can contain: IDENT, COMMA, COLON (for type annotation), type names
-	// Statement terminators: SEMICOLON, NEWLINE (at depth 0), LBRACE, RBRACE, EOF
-	parenDepth := 0
-	for i := startIdx + 1; i < len(allTokens); i++ {
-		t := allTokens[i]
-
-		switch t.Kind {
-		case tokenizer.PIPE:
-			// Found closing pipe - this is a lambda!
-			// Verify next token could start a body (not another |)
-			if i+1 < len(allTokens) {
-				next := allTokens[i+1]
-				// Body can start with: IDENT, literal, {, (, -, !, etc.
-				if next.Kind != tokenizer.PIPE {
-					return true
-				}
-			}
-			return true
-
-		case tokenizer.LPAREN:
-			parenDepth++
-
-		case tokenizer.RPAREN:
-			parenDepth--
-			if parenDepth < 0 {
-				// Unmatched ) - not a valid lambda
-				return false
-			}
-
-		case tokenizer.IDENT, tokenizer.COMMA, tokenizer.COLON, tokenizer.UNDERSCORE:
-			// Valid in lambda params, continue
-
-		case tokenizer.SEMICOLON, tokenizer.LBRACE, tokenizer.RBRACE, tokenizer.EOF:
-			// Statement terminator before finding closing | - this is bitwise OR
-			return false
-
-		case tokenizer.NEWLINE:
-			// Newline at depth 0 terminates - this is bitwise OR
-			if parenDepth == 0 {
-				return false
-			}
-
-		case tokenizer.ASSIGN, tokenizer.DEFINE:
-			// Assignment operators - not valid in lambda params
-			return false
-
-		default:
-			// For other tokens (operators, etc.), if we're not inside parens
-			// and it's a binary operator, this is likely bitwise OR context
-			if parenDepth == 0 && isBinaryOperator(t.Kind) {
-				return false
-			}
-		}
-	}
-
-	// Reached end without finding closing | - not a lambda
-	return false
-}
-
-// isBinaryOperator returns true if the token is a binary operator
-// that would indicate we're in an expression context, not lambda params
-func isBinaryOperator(kind tokenizer.TokenKind) bool {
-	switch kind {
-	case tokenizer.PLUS, tokenizer.MINUS, tokenizer.STAR, tokenizer.SLASH,
-		tokenizer.AND, tokenizer.OR, tokenizer.EQ, tokenizer.NE,
-		tokenizer.LT, tokenizer.GT, tokenizer.LE, tokenizer.GE,
-		tokenizer.QUESTION_QUESTION, tokenizer.QUESTION, tokenizer.QUESTION_DOT:
 		return true
 	}
 	return false
