@@ -728,8 +728,8 @@ func transformErrorPropStatements(src []byte, originalSrc []byte, filename strin
 			if codegen.InferEnclosingFunctionNamedErrorReturn(src, loc.ExprStart) == "" {
 				counterConsuming++
 			}
-		default:
-			// Return statements and other kinds do not generate new variables
+		case ast.StmtErrorPropReturn:
+			counterConsuming++
 		}
 	}
 	counter := counterConsuming
@@ -1454,7 +1454,7 @@ func generateErrorPropReturnAdvanced(src []byte, expr []byte, exprPos int, retur
 	}
 
 	// Original tuple-based error propagation
-	return generateTupleErrorPropReturn(expr, returnTypes, counter, errorKind, errorContext, lambdaParam, lambdaBody)
+	return generateTupleErrorPropReturn(src, expr, exprPos, returnTypes, counter, errorKind, errorContext, lambdaParam, lambdaBody, resolver)
 }
 
 // generateResultErrorPropReturn generates code for Result[T, E] return error propagation.
@@ -1553,10 +1553,15 @@ func generateResultErrorPropReturn(expr []byte, returnTypes []string, counter *i
 
 	buf.WriteString("\n}\n")
 
-	// return tmp.MustOk()
-	buf.WriteString("return ")
-	buf.WriteString(tmpVar)
-	buf.WriteString(".MustOk()")
+	// return the value in the form that the enclosing function needs
+	switch {
+	case enclosingReturnsResult:
+		fmt.Fprintf(&buf, "return dgo.Ok[%s, %s](%s.MustOk())", enclosingOkType, enclosingErrType, tmpVar)
+	case len(returnTypes) == 0:
+		buf.WriteString("return nil")
+	default:
+		fmt.Fprintf(&buf, "return %s.MustOk(), nil", tmpVar)
+	}
 
 	return buf.Bytes()
 }
@@ -1566,67 +1571,60 @@ func generateResultErrorPropReturn(expr []byte, returnTypes []string, counter *i
 // Pattern:
 //
 //	tmp, err := expr; if err != nil { return ..., err }; return tmp
-func generateTupleErrorPropReturn(expr []byte, returnTypes []string, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte) []byte {
-	var buf bytes.Buffer
-
+func generateTupleErrorPropReturn(src []byte, expr []byte, exprPos int, returnTypes []string, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte, resolver *codegen.TypeResolver) []byte {
 	// Generate unique variable names
-	var tmpVar, errVar string
-	if *counter == 1 {
-		tmpVar = "tmp"
-		errVar = "err"
-	} else {
+	tmpVar, errVar := "tmp", "err"
+	if *counter != 1 {
 		tmpVar = fmt.Sprintf("tmp%d", *counter-1)
 		errVar = fmt.Sprintf("err%d", *counter-1)
 	}
 	*counter--
 
-	// tmp, err := expr
-	buf.WriteString(tmpVar)
-	buf.WriteString(", ")
-	buf.WriteString(errVar)
-	buf.WriteString(" := ")
-	buf.Write(expr)
-	buf.WriteByte('\n')
+	isResultReturn, okType, errType := codegen.InferEnclosingFunctionResultTypes(src, exprPos)
 
-	// if err != nil { return ..., ERROR_VALUE }
-	buf.WriteString("if ")
-	buf.WriteString(errVar)
-	buf.WriteString(" != nil {\n\treturn ")
-	for i, zv := range returnTypes {
-		if i > 0 {
-			buf.WriteString(", ")
+	// One variable per value: the function's results, or the Result's value
+	values := []string{tmpVar}
+	if !isResultReturn {
+		values = nil
+		for i := range returnTypes {
+			if i == 0 {
+				values = append(values, tmpVar)
+			} else {
+				values = append(values, fmt.Sprintf("%s_%d", tmpVar, i+1))
+			}
 		}
-		buf.WriteString(zv)
 	}
-	if len(returnTypes) > 0 {
-		buf.WriteString(", ")
+
+	// The value of the expression isn't returned from func() error
+	assigned := values
+	if len(values) == 0 && codegen.InferExprReturnCountWithResolver(src, expr, exprPos, resolver) > 1 {
+		assigned = []string{"_"}
 	}
 
 	// Generate the error value based on kind
+	errorValue := errVar
 	switch errorKind {
 	case ast.ErrorPropContext:
-		// fmt.Errorf("message: %w", err)
-		buf.WriteString(`fmt.Errorf("`)
-		buf.WriteString(errorContext)
-		buf.WriteString(`: %w", `)
-		buf.WriteString(errVar)
-		buf.WriteString(")")
+		errorValue = fmt.Sprintf(`fmt.Errorf("%s: %%w", %s)`, errorContext, errVar)
 	case ast.ErrorPropLambda:
 		// Substitute lambda param with error var in body, emit directly (no IIFE)
 		// e.g., |err| NewAppError(403, "msg", err) with err2 → NewAppError(403, "msg", err2)
-		substituted := substituteIdentifier(lambdaBody, lambdaParam, errVar)
-		buf.Write(substituted)
-	default:
-		// Basic: just return err
-		buf.WriteString(errVar)
+		errorValue = string(substituteIdentifier(lambdaBody, lambdaParam, errVar))
 	}
 
-	buf.WriteString("\n}\n")
+	var failure, success string
+	if isResultReturn {
+		failure = fmt.Sprintf("dgo.Err[%s, %s](%s)", okType, errType, errorValue)
+		success = fmt.Sprintf("dgo.Ok[%s, %s](%s)", okType, errType, tmpVar)
+	} else {
+		failure = strings.Join(append(append([]string{}, returnTypes...), errorValue), ", ")
+		success = strings.Join(append(append([]string{}, values...), "nil"), ", ")
+	}
 
-	// return tmpVar
-	buf.WriteString("return ")
-	buf.WriteString(tmpVar)
-
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "%s := %s\n", strings.Join(append(append([]string{}, assigned...), errVar), ", "), expr)
+	fmt.Fprintf(&buf, "if %s != nil {\n\treturn %s\n}\n", errVar, failure)
+	fmt.Fprintf(&buf, "return %s", success)
 	return buf.Bytes()
 }
 
