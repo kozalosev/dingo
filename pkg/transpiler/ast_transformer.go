@@ -974,7 +974,7 @@ func generateErrorPropStatementAdvanced(src []byte, expr []byte, exprPos int, va
 	isResult, exprOkType, exprErrType := codegen.InferExprReturnsResultWithResolver(src, expr, exprPos, resolver)
 
 	if isResult {
-		return generateResultErrorPropStatement(expr, varName, counter, errorKind, errorContext, lambdaParam, lambdaBody, src, exprPos, exprOkType, exprErrType)
+		return generateResultErrorPropStatement(expr, varName, returnTypes, counter, errorKind, errorContext, lambdaParam, lambdaBody, src, exprPos, exprOkType, exprErrType)
 	}
 
 	// Original tuple-based error propagation
@@ -994,7 +994,7 @@ func generateErrorPropStatementAdvanced(src []byte, expr []byte, exprPos int, va
 //	tmp := expr
 //	if tmp.IsErr() { return tmp.MustErr() }
 //	varName := tmp.MustOk()
-func generateResultErrorPropStatement(expr []byte, varName string, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte, src []byte, exprPos int, exprOkType string, exprErrType string) []byte {
+func generateResultErrorPropStatement(expr []byte, varName string, returnTypes []string, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte, src []byte, exprPos int, exprOkType string, exprErrType string) []byte {
 	var buf bytes.Buffer
 
 	// Generate unique variable name
@@ -1050,8 +1050,12 @@ func generateResultErrorPropStatement(expr []byte, varName string, counter *int,
 
 		buf.WriteString(")")
 	} else {
-		// Enclosing function returns just error (not Result)
-		// Generate: return ERROR_VALUE
+		// Enclosing function returns just error or (T, error)
+		// Generate: return <zero-values>, ERROR_VALUE
+		for _, zeroValue := range returnTypes {
+			buf.WriteString(zeroValue)
+			buf.WriteString(", ")
+		}
 		switch errorKind {
 		case ast.ErrorPropContext:
 			// fmt.Errorf("message: %w", tmp.MustErr())
@@ -1446,7 +1450,7 @@ func generateErrorPropReturnAdvanced(src []byte, expr []byte, exprPos int, retur
 	isResult, exprOkType, exprErrType := codegen.InferExprReturnsResultWithResolver(src, expr, exprPos, resolver)
 
 	if isResult {
-		return generateResultErrorPropReturn(expr, counter, errorKind, errorContext, lambdaParam, lambdaBody, src, exprPos, exprOkType, exprErrType)
+		return generateResultErrorPropReturn(expr, returnTypes, counter, errorKind, errorContext, lambdaParam, lambdaBody, src, exprPos, exprOkType, exprErrType)
 	}
 
 	// Original tuple-based error propagation
@@ -1466,7 +1470,7 @@ func generateErrorPropReturnAdvanced(src []byte, expr []byte, exprPos int, retur
 //	tmp := expr
 //	if tmp.IsErr() { return tmp.MustErr() }
 //	return tmp.MustOk()
-func generateResultErrorPropReturn(expr []byte, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte, src []byte, exprPos int, exprOkType string, exprErrType string) []byte {
+func generateResultErrorPropReturn(expr []byte, returnTypes []string, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte, src []byte, exprPos int, exprOkType string, exprErrType string) []byte {
 	var buf bytes.Buffer
 
 	// Generate unique variable name
@@ -1522,8 +1526,12 @@ func generateResultErrorPropReturn(expr []byte, counter *int, errorKind ast.Erro
 
 		buf.WriteString(")")
 	} else {
-		// Enclosing function returns just error (not Result)
-		// Generate: return ERROR_VALUE
+		// Enclosing function returns just error or (T, error)
+		// Generate: return <zero-values>, ERROR_VALUE
+		for _, zeroValue := range returnTypes {
+			buf.WriteString(zeroValue)
+			buf.WriteString(", ")
+		}
 		switch errorKind {
 		case ast.ErrorPropContext:
 			// fmt.Errorf("message: %w", tmp.MustErr())
@@ -1644,7 +1652,7 @@ func generateErrorPropBareAdvanced(src []byte, expr []byte, exprPos int, returnT
 	isExprResult, exprOkType, exprErrType := codegen.InferExprReturnsResultWithResolver(src, expr, exprPos, resolver)
 
 	if isExprResult {
-		return generateResultErrorPropBare(expr, counter, errorKind, errorContext, lambdaParam, lambdaBody, src, exprPos, exprOkType, exprErrType)
+		return generateResultErrorPropBare(expr, returnTypes, counter, errorKind, errorContext, lambdaParam, lambdaBody, src, exprPos, exprOkType, exprErrType)
 	}
 
 	// Original tuple-based error propagation for bare statements
@@ -1662,7 +1670,7 @@ func generateErrorPropBareAdvanced(src []byte, expr []byte, exprPos int, returnT
 //
 //	tmp := expr
 //	if tmp.IsErr() { return tmp.MustErr() }
-func generateResultErrorPropBare(expr []byte, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte, src []byte, exprPos int, exprOkType string, exprErrType string) []byte {
+func generateResultErrorPropBare(expr []byte, returnTypes []string, counter *int, errorKind ast.ErrorPropKind, errorContext string, lambdaParam string, lambdaBody []byte, src []byte, exprPos int, exprOkType string, exprErrType string) []byte {
 	var buf bytes.Buffer
 
 	// Generate unique variable name
@@ -1718,8 +1726,12 @@ func generateResultErrorPropBare(expr []byte, counter *int, errorKind ast.ErrorP
 
 		buf.WriteString(")")
 	} else {
-		// Enclosing function returns just error (not Result)
-		// Generate: return ERROR_VALUE
+		// Enclosing function returns just error or (T, error)
+		// Generate: return <zero-values>, ERROR_VALUE
+		for _, zeroValue := range returnTypes {
+			buf.WriteString(zeroValue)
+			buf.WriteString(", ")
+		}
 		switch errorKind {
 		case ast.ErrorPropContext:
 			// fmt.Errorf("message: %w", tmp.MustErr())
