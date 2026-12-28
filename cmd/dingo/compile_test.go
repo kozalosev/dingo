@@ -103,3 +103,16 @@ func TestResolveDingoFiles(t *testing.T) {
 		t.Error("expected an error for '...' in the middle of a pattern")
 	}
 }
+
+func TestParseCompileArgs_ProgramArgs(t *testing.T) {
+	opts, err := parseCompileArgs([]string{"-race", "main.dingo", "--", "--verbose", "in.txt", "x.dingo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"--verbose", "in.txt", "x.dingo"}; !reflect.DeepEqual(opts.ProgramArgs, want) {
+		t.Errorf("ProgramArgs = %q, want %q", opts.ProgramArgs, want)
+	}
+	if opts.Verbose || len(opts.PackagePaths) != 0 || len(opts.DingoFiles) != 1 {
+		t.Errorf("program arguments were parsed as options: %+v", opts)
+	}
+}
