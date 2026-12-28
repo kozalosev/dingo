@@ -195,7 +195,8 @@ func (g *MatchCodeGen) generateMatchSwitch() {
 type armGroup struct {
 	typeName  string // The Go type name for constructor patterns
 	arms      []*ast.MatchArm
-	isDefault bool // true for wildcard/variable patterns (default case)
+	literals  []string // values of a literal case
+	isDefault bool     // true for wildcard/variable patterns (default case)
 }
 
 // generateGroupedCases groups arms by pattern type and generates cases.
@@ -203,28 +204,59 @@ type armGroup struct {
 // - Multiple arms for the same constructor become if/else chain in one case
 // - Avoids duplicate case clauses which are illegal in Go
 func (g *MatchCodeGen) generateGroupedCases(typeSwitch bool) {
-	// Group arms by their case key (type name for constructors, "default" for wildcards)
+	for _, group := range g.groupArms() {
+		g.generateGroupedCase(group, typeSwitch)
+	}
+}
+
+// groupArms groups arms by their case key (type name for constructors, "default"
+// for wildcards), in source order. Literal alternatives ("a" | "b" => x) share
+// one group, which becomes `case "a", "b":`.
+func (g *MatchCodeGen) groupArms() []*armGroup {
+	armsPerKey := make(map[string]int)
+	for _, arm := range g.Match.Arms {
+		armsPerKey[g.getPatternCaseKey(arm.Pattern)]++
+	}
+
 	groups := make(map[string]*armGroup)
-	var order []string // Preserve order
+	var order []*armGroup
+	var previous *ast.MatchArm
 
 	for _, arm := range g.Match.Arms {
 		key := g.getPatternCaseKey(arm.Pattern)
+		lit, isLiteral := arm.Pattern.(*ast.LiteralPattern)
 
-		if _, exists := groups[key]; !exists {
-			groups[key] = &armGroup{
+		if isLiteral && isAlternativeOf(arm, previous) && armsPerKey[key] == 1 {
+			group := order[len(order)-1]
+			if len(group.arms) == 1 && len(group.literals) > 0 && armsPerKey[group.typeName] == 1 {
+				group.literals = append(group.literals, lit.Value)
+				groups[key] = group
+				previous = arm
+				continue
+			}
+		}
+
+		group, exists := groups[key]
+		if !exists {
+			group = &armGroup{
 				typeName:  key,
 				isDefault: key == "default",
 			}
-			order = append(order, key)
+			if isLiteral {
+				group.literals = []string{lit.Value}
+			}
+			groups[key] = group
+			order = append(order, group)
 		}
-		groups[key].arms = append(groups[key].arms, arm)
+		group.arms = append(group.arms, arm)
+		previous = arm
 	}
+	return order
+}
 
-	// Generate case for each group
-	for _, key := range order {
-		group := groups[key]
-		g.generateGroupedCase(group, typeSwitch)
-	}
+// isAlternativeOf reports whether two arms come from one `a | b => body` arm.
+func isAlternativeOf(arm, previous *ast.MatchArm) bool {
+	return previous != nil && arm.Arrow.IsValid() && arm.Arrow == previous.Arrow
 }
 
 // getPatternCaseKey returns the case key for a pattern.
@@ -255,9 +287,9 @@ func (g *MatchCodeGen) generateGroupedCase(group *armGroup, typeSwitch bool) {
 	// Generate case clause header
 	if group.isDefault {
 		g.Write("default:\n")
-	} else if lit, ok := firstArm.Pattern.(*ast.LiteralPattern); ok {
+	} else if len(group.literals) > 0 {
 		// Literal pattern
-		g.Write("case " + lit.Value + ":\n")
+		g.Write("case " + strings.Join(group.literals, ", ") + ":\n")
 	} else {
 		// Constructor pattern
 		g.Write("case " + group.typeName + ":\n")
@@ -349,24 +381,7 @@ func (g *MatchCodeGen) generateArmsChain(arms []*ast.MatchArm) {
 
 // generateGroupedCasesWithAssignment is like generateGroupedCases but for assignment context.
 func (g *MatchCodeGen) generateGroupedCasesWithAssignment(varName string, typeSwitch bool) {
-	// Group arms by their case key
-	groups := make(map[string]*armGroup)
-	var order []string
-
-	for _, arm := range g.Match.Arms {
-		key := g.getPatternCaseKey(arm.Pattern)
-		if _, exists := groups[key]; !exists {
-			groups[key] = &armGroup{
-				typeName:  key,
-				isDefault: key == "default",
-			}
-			order = append(order, key)
-		}
-		groups[key].arms = append(groups[key].arms, arm)
-	}
-
-	for _, key := range order {
-		group := groups[key]
+	for _, group := range g.groupArms() {
 		g.generateGroupedCaseWithAssignment(group, varName, typeSwitch)
 	}
 }
@@ -382,8 +397,8 @@ func (g *MatchCodeGen) generateGroupedCaseWithAssignment(group *armGroup, varNam
 	// Generate case clause header
 	if group.isDefault {
 		g.Write("default:\n")
-	} else if lit, ok := firstArm.Pattern.(*ast.LiteralPattern); ok {
-		g.Write("case " + lit.Value + ":\n")
+	} else if len(group.literals) > 0 {
+		g.Write("case " + strings.Join(group.literals, ", ") + ":\n")
 	} else {
 		g.Write("case " + group.typeName + ":\n")
 	}
