@@ -1162,7 +1162,29 @@ func findTernaryFalseEnd(tokens []tokenizer.Token, colonIdx int, src []byte) int
 		tok := tokens[i]
 
 		switch tok.Kind {
-		case tokenizer.LPAREN, tokenizer.LBRACKET, tokenizer.LBRACE:
+		case tokenizer.FUNC, tokenizer.STRUCT, tokenizer.INTERFACE, tokenizer.MATCH:
+			// These have a space before the brace: func() T {...}, match x {...}
+			end := i + 1
+			if tok.Kind != tokenizer.MATCH {
+				end = tokenizer.SkipType(tokens, i)
+			}
+			for tok.Kind == tokenizer.MATCH && end < len(tokens) && tokens[end].Kind != tokenizer.LBRACE {
+				end++
+			}
+			if end > 0 && end < len(tokens) && tokens[end].Kind == tokenizer.LBRACE {
+				end = tokenizer.SkipBalanced(tokens, end)
+			}
+			if end > 0 {
+				i = end
+				continue
+			}
+		case tokenizer.LBRACE:
+			// T{...}, but if ok ? a : b {...}
+			if depth == 0 && tok.BytePos() != tokens[i-1].ByteEnd() {
+				return tokens[i-1].ByteEnd()
+			}
+			depth++
+		case tokenizer.LPAREN, tokenizer.LBRACKET:
 			depth++
 		case tokenizer.RPAREN, tokenizer.RBRACKET:
 			depth--

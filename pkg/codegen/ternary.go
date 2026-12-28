@@ -320,11 +320,16 @@ func (g *TernaryCodeGen) writeExpr(expr ast.Expr, fallback string) {
 			nestedGen := &TernaryCodeGen{
 				BaseGenerator: NewBaseGenerator(),
 				expr:          e,
+				Context:       g.nestedContext(),
 			}
 			result := nestedGen.generateIIFE()
 			g.Buf.Write(result.Output)
 			return
-		case *ast.NullCoalesceExpr, *ast.SafeNavExpr, *ast.SafeNavCallExpr, *ast.MatchExpr, *ast.LambdaExpr, *ast.BuiltinCallExpr:
+		case *ast.MatchExpr:
+			result := g.generateMatch(e)
+			g.Buf.Write(result)
+			return
+		case *ast.NullCoalesceExpr, *ast.SafeNavExpr, *ast.SafeNavCallExpr, *ast.LambdaExpr, *ast.BuiltinCallExpr:
 			// Use GenerateExpr for other Dingo expression types
 			result := GenerateExpr(expr)
 			g.Buf.Write(result.Output)
@@ -336,6 +341,25 @@ func (g *TernaryCodeGen) writeExpr(expr ast.Expr, fallback string) {
 	} else {
 		// Legacy path: use string representation, also trimmed
 		g.Write(strings.TrimSpace(fallback))
+	}
+}
+
+// generateMatch generates a match expression in a branch.
+func (g *TernaryCodeGen) generateMatch(e *ast.MatchExpr) []byte {
+	e.IsExpr = true
+	return GenerateExprWithContext(e, g.nestedContext()).Output
+}
+
+// nestedContext returns the context for the code inside of an expression, where
+// statements can't be used.
+func (g *TernaryCodeGen) nestedContext() *GenContext {
+	if g.Context == nil {
+		return nil
+	}
+	return &GenContext{
+		EnumRegistry: g.Context.EnumRegistry,
+		ValueEnumReg: g.Context.ValueEnumReg,
+		TempCounter:  g.Context.TempCounter,
 	}
 }
 
@@ -354,10 +378,14 @@ func (g *TernaryCodeGen) exprToBytes(expr ast.Expr, fallback string) []byte {
 			nestedGen := &TernaryCodeGen{
 				BaseGenerator: NewBaseGenerator(),
 				expr:          e,
+				Context:       g.nestedContext(),
 			}
 			result := nestedGen.generateIIFE()
 			return result.Output
-		case *ast.NullCoalesceExpr, *ast.SafeNavExpr, *ast.SafeNavCallExpr, *ast.MatchExpr, *ast.LambdaExpr, *ast.BuiltinCallExpr:
+		case *ast.MatchExpr:
+			result := g.generateMatch(e)
+			return result
+		case *ast.NullCoalesceExpr, *ast.SafeNavExpr, *ast.SafeNavCallExpr, *ast.LambdaExpr, *ast.BuiltinCallExpr:
 			// Use GenerateExpr for other Dingo expression types
 			result := GenerateExpr(expr)
 			return result.Output
