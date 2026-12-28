@@ -37,6 +37,15 @@ func init() {
 // The pkgName should match the package declaration in the file.
 // The pkgPath is used for the package's import path (e.g., "main" for standalone files).
 func New(fset *token.FileSet, file *ast.File, pkgPath string) (*Checker, error) {
+	return NewInPackage(fset, file, pkgPath, nil, nil)
+}
+
+// NewInPackage is like New, but also uses the declarations of the other files of
+// the package and the given importer (nil means the default one).
+func NewInPackage(fset *token.FileSet, file *ast.File, pkgPath string, siblings []*ast.File, imp types.Importer) (*Checker, error) {
+	if imp == nil {
+		imp = cachedImporter
+	}
 	info := &types.Info{
 		Types:      make(map[ast.Expr]types.TypeAndValue),
 		Defs:       make(map[*ast.Ident]types.Object),
@@ -51,7 +60,7 @@ func New(fset *token.FileSet, file *ast.File, pkgPath string) (*Checker, error) 
 	// Using importer.Default() (gc mode) which reads pre-compiled .a files.
 	// This is MUCH faster than "source" mode which parses all imports from source.
 	conf := types.Config{
-		Importer: cachedImporter,
+		Importer: imp,
 		Error: func(err error) {
 			// Ignore type errors - we want partial type info even with errors
 			// This is important because the transformed code may have interface{}
@@ -60,7 +69,7 @@ func New(fset *token.FileSet, file *ast.File, pkgPath string) (*Checker, error) 
 	}
 
 	// Run the type checker
-	pkg, _ := conf.Check(pkgPath, fset, []*ast.File{file}, info)
+	pkg, _ := conf.Check(pkgPath, fset, append([]*ast.File{file}, siblings...), info)
 	// Ignore check errors - we still get partial type info
 
 	return &Checker{

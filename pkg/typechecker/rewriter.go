@@ -134,11 +134,13 @@ func RewriteSource(fset *token.FileSet, file *ast.File) (bool, error) {
 		return false, err
 	}
 
-	// Then rewrite the AST
-	rewriter := NewTypeRewriter(fset, file, checker.Info())
-	changed := rewriter.Rewrite()
+	return RewriteChecked(fset, file, checker), nil
+}
 
-	return changed, nil
+// RewriteChecked is like RewriteSource for a file that is already type-checked.
+func RewriteChecked(fset *token.FileSet, file *ast.File, checker *Checker) bool {
+	rewriter := NewTypeRewriter(fset, file, checker.Info())
+	return rewriter.Rewrite()
 }
 
 // InferSafeNavType infers the type for a safe navigation expression.
