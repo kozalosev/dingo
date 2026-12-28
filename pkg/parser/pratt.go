@@ -264,8 +264,11 @@ func (p *PrattParser) parseIntegerLiteral() ast.Expr {
 }
 
 func (p *PrattParser) parseFloatLiteral() ast.Expr {
-	// TODO: Return proper ast.BasicLit node
-	return nil
+	return &ast.RawExpr{
+		StartPos: p.curToken.Pos,
+		EndPos:   p.curToken.End,
+		Text:     p.curToken.Lit,
+	}
 }
 
 func (p *PrattParser) parseStringLiteral() ast.Expr {
