@@ -51,6 +51,16 @@ func createMockReaderWithColumns(t *testing.T, dingoSrc, goSrc string, mappings 
 	return reader
 }
 
+// testPaths returns the path of a source and the path of its output in a new workspace.
+func testPaths(t *testing.T) (dingoPath, goPath string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(root, "file.dingo"), filepath.Join(root, "build", "file.go")
+}
+
 func TestNewTranslator(t *testing.T) {
 	cache := &mockSourceMapGetter{}
 	translator := NewTranslator(cache)
@@ -78,8 +88,7 @@ func TestTranslatePositionDingoToGo(t *testing.T) {
 	reader := createMockReader(t, dingoSrc, goSrc, mappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
-	dingoPath := "/test/file.dingo"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
@@ -123,8 +132,7 @@ func TestTranslatePositionGoToDingo(t *testing.T) {
 	reader := createMockReader(t, dingoSrc, goSrc, mappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
-	dingoPath := "/test/file.dingo"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
@@ -164,7 +172,7 @@ func TestTranslatePositionNoSourceMap(t *testing.T) {
 	translator := NewTranslator(cache)
 
 	// For GoToDingo without source map, should return unchanged position
-	goPath := "/test/file.go"
+	_, goPath := testPaths(t)
 	goURI := lspuri.File(goPath)
 	goPos := protocol.Position{Line: 5, Character: 10}
 
@@ -193,7 +201,7 @@ func TestTranslatePositionDingoToGoNoSourceMap(t *testing.T) {
 	translator := NewTranslator(cache)
 
 	// For DingoToGo without source map, should return error but with Go URI
-	dingoPath := "/test/file.dingo"
+	dingoPath, goPath := testPaths(t)
 	dingoURI := lspuri.File(dingoPath)
 	dingoPos := protocol.Position{Line: 5, Character: 10}
 
@@ -205,7 +213,6 @@ func TestTranslatePositionDingoToGoNoSourceMap(t *testing.T) {
 	}
 
 	// But should return Go URI (CRITICAL FIX C6)
-	goPath := "/test/file.go"
 	expectedURI := lspuri.File(goPath)
 	if newURI != expectedURI {
 		t.Errorf("URI should be .go path: got %s, want %s", newURI, expectedURI)
@@ -229,7 +236,7 @@ func TestTranslateRange(t *testing.T) {
 	reader := createMockReader(t, dingoSrc, goSrc, mappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
@@ -251,7 +258,6 @@ func TestTranslateRange(t *testing.T) {
 		t.Fatalf("TranslateRange failed: %v", err)
 	}
 
-	dingoPath := "/test/file.dingo"
 	expectedURI := lspuri.File(dingoPath)
 	if newURI != expectedURI {
 		t.Errorf("URI: got %s, want %s", newURI, expectedURI)
@@ -274,7 +280,7 @@ func TestTranslateLocation(t *testing.T) {
 	reader := createMockReader(t, dingoSrc, goSrc, mappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
@@ -298,7 +304,6 @@ func TestTranslateLocation(t *testing.T) {
 		t.Fatalf("TranslateLocation failed: %v", err)
 	}
 
-	dingoPath := "/test/file.dingo"
 	expectedURI := lspuri.File(dingoPath)
 	if newLoc.URI != expectedURI {
 		t.Errorf("URI: got %s, want %s", newLoc.URI, expectedURI)
@@ -325,37 +330,25 @@ func TestHelperFunctions(t *testing.T) {
 }
 
 func TestPathConversion(t *testing.T) {
-	// Test dingoToGoPath
-	dingoTests := []struct {
-		input    string
-		expected string
-	}{
-		{"/test/file.dingo", "/test/file.go"},
-		{"/test/file.go", "/test/file.go"},
-		{"/test/file.dingo.bak", "/test/file.dingo.bak"},
-	}
+	dingoPath, goPath := testPaths(t)
 
-	for _, tt := range dingoTests {
-		got := dingoToGoPath(tt.input)
-		if got != tt.expected {
-			t.Errorf("dingoToGoPath(%s) = %s, want %s", tt.input, got, tt.expected)
+	for input, expected := range map[string]string{
+		dingoPath:          goPath,
+		goPath:             goPath,
+		dingoPath + ".bak": dingoPath + ".bak",
+	} {
+		if got := dingoToGoPath(input); got != expected {
+			t.Errorf("dingoToGoPath(%s) = %s, want %s", input, got, expected)
 		}
 	}
 
-	// Test goToDingoPath
-	goTests := []struct {
-		input    string
-		expected string
-	}{
-		{"/test/file.go", "/test/file.dingo"},
-		{"/test/file.dingo", "/test/file.dingo"},
-		{"/test/file.go.bak", "/test/file.go.bak"},
-	}
-
-	for _, tt := range goTests {
-		got := goToDingoPath(tt.input)
-		if got != tt.expected {
-			t.Errorf("goToDingoPath(%s) = %s, want %s", tt.input, got, tt.expected)
+	for input, expected := range map[string]string{
+		goPath:          dingoPath,
+		dingoPath:       dingoPath,
+		goPath + ".bak": goPath + ".bak",
+	} {
+		if got := goToDingoPath(input); got != expected {
+			t.Errorf("goToDingoPath(%s) = %s, want %s", input, got, expected)
 		}
 	}
 }
@@ -373,7 +366,7 @@ func TestTranslatePositionIdentityMapping(t *testing.T) {
 	reader := createMockReader(t, dingoSrc, goSrc, mappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
@@ -393,7 +386,6 @@ func TestTranslatePositionIdentityMapping(t *testing.T) {
 	}
 
 	// Should return Dingo URI
-	dingoPath := "/test/file.dingo"
 	expectedURI := lspuri.File(dingoPath)
 	if newURI != expectedURI {
 		t.Errorf("URI: got %s, want %s", newURI, expectedURI)
@@ -448,8 +440,7 @@ func TestTranslatePositionErrorPropagationColumn(t *testing.T) {
 	reader := createMockReaderWithColumns(t, dingoSrc, goSrc, mappings, columnMappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
-	dingoPath := "/test/file.dingo"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
@@ -535,8 +526,7 @@ func TestTranslatePositionErrorPropagationColumnMultipleIdentifiers(t *testing.T
 	reader := createMockReaderWithColumns(t, dingoSrc, goSrc, mappings, columnMappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
-	dingoPath := "/test/file.dingo"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
@@ -629,8 +619,7 @@ func TestTranslatePositionSecondErrorPropagation(t *testing.T) {
 	reader := createMockReaderWithColumns(t, dingoSrc, goSrc, mappings, columnMappings)
 	defer reader.Close()
 
-	goPath := "/test/file.go"
-	dingoPath := "/test/file.dingo"
+	dingoPath, goPath := testPaths(t)
 
 	cache := &mockSourceMapGetter{
 		readers: map[string]*dmap.Reader{
