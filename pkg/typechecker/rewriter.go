@@ -121,68 +121,8 @@ func (r *TypeRewriter) isInterfaceType(expr ast.Expr) bool {
 
 // typeToExpr converts a types.Type to an ast.Expr.
 func (r *TypeRewriter) typeToExpr(t types.Type) ast.Expr {
-	switch typ := t.(type) {
-	case *types.Basic:
-		// UntypedNil has no valid type representation - skip it
-		if typ.Kind() == types.UntypedNil {
-			return nil
-		}
-		return &ast.Ident{Name: typ.Name()}
-
-	case *types.Pointer:
-		elem := r.typeToExpr(typ.Elem())
-		if elem != nil {
-			return &ast.StarExpr{X: elem}
-		}
-
-	case *types.Named:
-		// For named types, use the type name
-		obj := typ.Obj()
-		if obj != nil {
-			name := obj.Name()
-			pkg := obj.Pkg()
-			if pkg != nil && pkg.Name() != "" && pkg.Name() != "main" {
-				// Qualified type: pkg.Name
-				return &ast.SelectorExpr{
-					X:   &ast.Ident{Name: pkg.Name()},
-					Sel: &ast.Ident{Name: name},
-				}
-			}
-			return &ast.Ident{Name: name}
-		}
-
-	case *types.Slice:
-		elem := r.typeToExpr(typ.Elem())
-		if elem != nil {
-			return &ast.ArrayType{Elt: elem}
-		}
-
-	case *types.Map:
-		key := r.typeToExpr(typ.Key())
-		val := r.typeToExpr(typ.Elem())
-		if key != nil && val != nil {
-			return &ast.MapType{Key: key, Value: val}
-		}
-
-	case *types.Chan:
-		elem := r.typeToExpr(typ.Elem())
-		if elem != nil {
-			dir := ast.SEND | ast.RECV
-			switch typ.Dir() {
-			case types.SendOnly:
-				dir = ast.SEND
-			case types.RecvOnly:
-				dir = ast.RECV
-			}
-			return &ast.ChanType{Dir: dir, Value: elem}
-		}
-
-	case *types.Interface:
-		// Keep interface{} as is
-		return &ast.InterfaceType{Methods: &ast.FieldList{}}
-	}
-
-	return nil
+	inf := &LambdaTypeInferrer{fset: r.fset, file: r.file, info: r.info}
+	return inf.typeToExpr(t)
 }
 
 // RewriteSource takes source code and rewrites interface{} placeholders with actual types.
