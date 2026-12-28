@@ -38,6 +38,7 @@ type MatchCodeGen struct {
 	Match            *ast.MatchExpr
 	Context          *GenContext       // Optional context for human-like code generation
 	scrutineeTempVar string            // Temp var name for scrutinee in type switch (e.g., "v")
+	matchedValueVar  string            // Temp var name for the matched value itself (e.g., "val")
 	ValueEnumReg     *ast.EnumRegistry // Registry for value enum detection (from Phase 1/2)
 }
 
@@ -143,6 +144,7 @@ func (g *MatchCodeGen) generateMatchSwitch() {
 	// CRITICAL FIX: Always bind match value to temp var to prevent double evaluation
 	// This prevents side-effect functions from executing multiple times
 	scrutineeTempVar := g.SharedTempVar("val")
+	g.matchedValueVar = scrutineeTempVar
 	g.Write(fmt.Sprintf("%s := %s\n", scrutineeTempVar, scrutineeCode))
 
 	// Check if we need type assertion (for constructor patterns)
@@ -317,22 +319,76 @@ func (g *MatchCodeGen) generateGroupedCase(group *armGroup, typeSwitch bool) {
 			}
 			bindingCode += tempVar + "." + binding.FieldPath
 		} else {
-			// Use scrutinee temp var to avoid double evaluation
-			tempVar := g.scrutineeTempVar
-			if tempVar == "" {
-				// Fallback: generate expression (shouldn't happen in normal flow)
-				scrutineeResult := GenerateExpr(g.Match.Scrutinee)
-				bindingCode += string(scrutineeResult.Output)
-			} else {
-				bindingCode += tempVar
-			}
+			// Use the temp var to avoid double evaluation
+			bindingCode += g.matchedValueVar
 		}
 		bindingCode += "\n"
 		g.Write(bindingCode)
 	}
 
 	// Generate if/else chain for multiple arms (guards)
-	g.generateArmsChain(group.arms)
+	arms := g.withDefaultArms(group)
+	g.bindGuardedVariables(arms)
+	g.generateArmsChain(arms)
+}
+
+// withDefaultArms adds the wildcard and variable arms to a group in which every
+// arm has a guard. A Go switch doesn't try the default case when the guards of
+// the matched case are false, so the case has to include it.
+func (g *MatchCodeGen) withDefaultArms(group *armGroup) []*ast.MatchArm {
+	arms := group.arms
+	if group.isDefault {
+		return arms
+	}
+	for _, arm := range arms {
+		if arm.Guard == nil {
+			return arms
+		}
+	}
+	for _, arm := range g.Match.Arms {
+		if g.getPatternCaseKey(arm.Pattern) != "default" {
+			continue
+		}
+		arms = append(arms[:len(arms):len(arms)], arm)
+		if arm.Guard == nil {
+			break
+		}
+	}
+	return arms
+}
+
+// bindGuardedVariables declares the variables that the guards of the arms after
+// the first one refer to. The variables of the first arm are already declared.
+func (g *MatchCodeGen) bindGuardedVariables(arms []*ast.MatchArm) {
+	seen := make(map[string]bool)
+	for i, arm := range arms {
+		vp, ok := arm.Pattern.(*ast.VariablePattern)
+		if !ok || seen[vp.Name] {
+			continue
+		}
+		seen[vp.Name] = true
+		if i > 0 && arm.Guard != nil {
+			g.Write(vp.Name + " := " + g.matchedValueVar + "\n")
+		}
+	}
+}
+
+// bindVariable declares the variable of an arm unless the first arm of the case
+// has already declared it.
+func (g *MatchCodeGen) bindVariable(arm, first *ast.MatchArm) {
+	vp, ok := arm.Pattern.(*ast.VariablePattern)
+	if !ok {
+		return
+	}
+	if firstVar, ok := first.Pattern.(*ast.VariablePattern); ok && firstVar.Name == vp.Name {
+		return
+	}
+	g.Write(vp.Name + " := " + g.matchedValueVar + "\n")
+}
+
+// isUnguarded reports whether one of the arms always matches.
+func isUnguarded(arms []*ast.MatchArm) bool {
+	return len(arms) > 0 && arms[len(arms)-1].Guard == nil
 }
 
 // generateArmsChain generates an if/else chain for a group of arms.
@@ -356,6 +412,7 @@ func (g *MatchCodeGen) generateArmsChain(arms []*ast.MatchArm) {
 			if !isFirst {
 				// This is the else fallback after guarded arms
 				g.Write("} else {\n")
+				g.bindVariable(arm, arms[0])
 			}
 			// If first and unguarded, no wrapper needed (direct code in case)
 		}
@@ -425,15 +482,16 @@ func (g *MatchCodeGen) generateGroupedCaseWithAssignment(group *armGroup, varNam
 			}
 			bindingCode += tempVar + "." + binding.FieldPath
 		} else {
-			scrutineeResult := GenerateExpr(g.Match.Scrutinee)
-			bindingCode += string(scrutineeResult.Output)
+			bindingCode += g.matchedValueVar
 		}
 		bindingCode += "\n"
 		g.Write(bindingCode)
 	}
 
 	// Generate if/else chain for multiple arms (guards) with assignment
-	g.generateArmsChainWithAssignment(group.arms, varName)
+	arms := g.withDefaultArms(group)
+	g.bindGuardedVariables(arms)
+	g.generateArmsChainWithAssignment(arms, varName)
 }
 
 // generateArmsChainWithAssignment generates an if/else chain with assignments.
@@ -454,6 +512,7 @@ func (g *MatchCodeGen) generateArmsChainWithAssignment(arms []*ast.MatchArm, var
 		} else {
 			if !isFirst {
 				g.Write("} else {\n")
+				g.bindVariable(arm, arms[0])
 			}
 		}
 
@@ -862,6 +921,7 @@ func (g *MatchCodeGen) generateMatchSwitchWithAssignment(varName string) {
 	// This prevents side-effect functions (e.g., popQueue()) from executing twice:
 	// once in switch condition and once in panic clause
 	scrutineeTempVar := g.SharedTempVar("val")
+	g.matchedValueVar = scrutineeTempVar
 	g.Write(fmt.Sprintf("%s := %s\n", scrutineeTempVar, scrutineeCode))
 
 	// Check if we need type assertion (for constructor patterns)
@@ -1221,6 +1281,9 @@ func (g *MatchCodeGen) generateOptionMatch() ast.CodeGenResult {
 			if noneArm == nil {
 				noneArm = arm // _ can serve as None fallback
 			}
+			if !isUnguarded(someArms) {
+				someArms = append(someArms, arm)
+			}
 		}
 	}
 
@@ -1358,8 +1421,11 @@ func (g *MatchCodeGen) generateResultMatch() ast.CodeGenResult {
 				errArms = append(errArms, arm)
 			}
 		case *ast.WildcardPattern:
-			// Wildcard can match either - put in Err as fallback
-			if len(errArms) == 0 {
+			// Wildcard can match either
+			if !isUnguarded(okArms) {
+				okArms = append(okArms, arm)
+			}
+			if !isUnguarded(errArms) {
 				errArms = append(errArms, arm)
 			}
 		}
